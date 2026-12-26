@@ -518,9 +518,25 @@ fn save_retry(tries: &mut u8) -> Option<u32> {
 
 impl App {
     pub fn new(ctl: HWND, top: HWND, bot: HWND) -> windows::core::Result<App> {
+        // 首次运行自动释放内置 11 款同款插件与 3D 玻璃回收站图标（不覆盖已有文件）
+        crate::bundled::ensure_installed(&crate::config::dir());
         let mut cfg = Config::load();
         if cfg.first_run {
             cfg.pins = import_pins();
+            cfg.o.style = crate::config::LIQUID;
+            cfg.o.alpha = 0.24;
+            cfg.o.shelf_alpha = 0.20;
+            cfg.o.shelf_icon = 36.0;
+            cfg.o.lens_power = 0.60;
+            cfg.o.shelf_ink_auto = true;
+            cfg.o.desk_bin = true;
+            cfg.o.explorer_glass = true;
+            cfg.plugins = crate::bundled::DEFAULT_PLUGINS.iter().map(|s| (*s).to_string()).collect();
+            cfg.plug_order = cfg.plugins.clone();
+            cfg.save();
+        } else if cfg.plugins.is_empty() {
+            cfg.plugins = crate::bundled::DEFAULT_PLUGINS.iter().map(|s| (*s).to_string()).collect();
+            cfg.plug_order = cfg.plugins.clone();
             cfg.save();
         }
         // 先读插件：主题要在建窗口之前换好

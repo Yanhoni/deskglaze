@@ -251,20 +251,36 @@ const CATEGORY_ORDER: [&str; 8] = [
     "其他应用",
 ];
 
+fn known_folder(id: &windows::core::GUID) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        let pw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = pw.to_string().ok();
+        CoTaskMemFree(Some(pw.0 as _));
+        s.filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
+    }
+}
+
 fn scan_desktop_items() -> Vec<String> {
     use std::collections::HashSet;
     use std::os::windows::fs::MetadataExt;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop};
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     let mut push_dir = |p: std::path::PathBuf| {
         if p.is_dir() && !dirs.iter().any(|d| d.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
             dirs.push(p);
         }
     };
+    if let Some(d) = known_folder(&FOLDERID_Desktop) { push_dir(d); }
+    if let Some(d) = known_folder(&FOLDERID_PublicDesktop) { push_dir(d); }
     if let Some(u) = std::env::var_os("USERPROFILE") {
         push_dir(std::path::PathBuf::from(u).join("Desktop"));
     }
     if let Some(od) = std::env::var_os("OneDrive").or_else(|| std::env::var_os("OneDriveConsumer")) {
-        push_dir(std::path::PathBuf::from(od).join("Desktop"));
+        let base = std::path::PathBuf::from(od);
+        push_dir(base.join("Desktop"));
+        push_dir(base.join("桌面"));
     }
     if let Some(pubd) = std::env::var_os("PUBLIC") {
         push_dir(std::path::PathBuf::from(pubd).join("Desktop"));

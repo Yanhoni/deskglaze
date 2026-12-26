@@ -6,6 +6,7 @@ mod lang;
 mod layer;
 mod shelf;
 mod binwidget;
+mod bundled;
 mod explorerglass;
 mod musicwidget;
 mod admin;
