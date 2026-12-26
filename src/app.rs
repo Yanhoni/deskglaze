@@ -443,6 +443,7 @@ fn pack() -> HashMap<String, String> {
 
 impl Drop for App {
     fn drop(&mut self) {
+        crate::explorerglass::restore_all();
         self.top.release();
         self.bot.release();
     }
@@ -584,6 +585,7 @@ impl App {
         a.shelf_sync();
         a.bin_sync();
         a.wall_lum_tick();
+        a.sync_explorer_glass();
         Ok(a)
     }
 
@@ -856,6 +858,23 @@ impl App {
         self.each(|a| a.draw_pop());
         self.draw_prefs();
         self.home(|a| { a.layer_redraw(); a.shelf_sync(); a.bin_sync(); a.music_draw(); });
+        self.sync_explorer_glass();
+    }
+    /// 同步原生 Windows 资源管理器窗口玻璃化效果（零注入，可随时还原）
+    pub fn sync_explorer_glass(&self) {
+        let border_rgb = if !self.cfg.glass_tint_auto {
+            self.cfg.glass_tint
+        } else if self.g.dark {
+            0x4A4D58
+        } else {
+            0xD8DCE6
+        };
+        crate::explorerglass::sync(
+            self.cfg.explorer_glass,
+            self.cfg.explorer_alpha,
+            self.g.dark,
+            border_rgb,
+        );
     }
     pub fn reload(&mut self) {
         let old = std::mem::replace(&mut self.cfg, Config::load());
@@ -1074,6 +1093,7 @@ impl App {
         }
         self.flash.retain(|h| self.wins.iter().any(|w| w.hwnd == *h));
         if changed || self.dock.items.is_empty() { self.sync_dock(); } else { self.sync_tray_dock(); }
+        if changed { self.sync_explorer_glass(); }
         self.check_icons();
         self.busy_tick();
         if let Some(h) = focus_new { tasks::activate(h); }

@@ -240,6 +240,135 @@ fn card_height(count: usize, fold: bool, m: Metrics) -> (f32, f32) {
     (HEAD_H + body, max_scroll)
 }
 
+const CATEGORY_ORDER: [&str; 8] = [
+    "常用办公",
+    "AI 工具",
+    "设计创作",
+    "开发工具",
+    "游戏娱乐",
+    "网盘与工具",
+    "文件夹与文档",
+    "其他应用",
+];
+
+fn scan_desktop_items() -> Vec<String> {
+    use std::collections::HashSet;
+    use std::os::windows::fs::MetadataExt;
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    let mut push_dir = |p: std::path::PathBuf| {
+        if p.is_dir() && !dirs.iter().any(|d| d.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
+            dirs.push(p);
+        }
+    };
+    if let Some(u) = std::env::var_os("USERPROFILE") {
+        push_dir(std::path::PathBuf::from(u).join("Desktop"));
+    }
+    if let Some(od) = std::env::var_os("OneDrive").or_else(|| std::env::var_os("OneDriveConsumer")) {
+        push_dir(std::path::PathBuf::from(od).join("Desktop"));
+    }
+    if let Some(pubd) = std::env::var_os("PUBLIC") {
+        push_dir(std::path::PathBuf::from(pubd).join("Desktop"));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            let low = name.to_lowercase();
+            if low == "desktop.ini" || low == "deskglaze.exe" || low.starts_with('.') || low.ends_with(".tmp") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                let attrs = meta.file_attributes();
+                // FILE_ATTRIBUTE_HIDDEN (0x2) | FILE_ATTRIBUTE_SYSTEM (0x4)
+                if (attrs & (0x2 | 0x4)) != 0 { continue; }
+            }
+            if seen.insert(low) {
+                out.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    out.sort_by(|a, b| display_name(a).to_lowercase().cmp(&display_name(b).to_lowercase()));
+    out
+}
+
+fn classify_item(path: &str) -> &'static str {
+    let p = std::path::Path::new(path);
+    let name = display_name(path).to_lowercase();
+    let full = path.to_lowercase();
+    let has_any = |keys: &[&str]| keys.iter().any(|k| name.contains(k) || full.contains(k));
+
+    if has_any(&[
+        "chatgpt", "openai", "codex", "claude", "anthropic", "gemini", "antigravity",
+        "grok", "deepseek", "doubao", "豆包", "kimi", "qwen", "通义", "文心", "yuanbao", "元宝",
+        "aionui", "lm studio", "ollama", "comfyui", "stable diffusion", "midjourney",
+        "flow", "cursor", "windsurf", "copilot", "muse", "dify", "n8n", "cherry", "anythingllm",
+        "perplexity", "sora", "kling", "可灵", "即梦", "剪映ai", "notebooklm", "opencode",
+    ]) {
+        return "AI 工具";
+    }
+    if has_any(&[
+        "photoshop", "illustrator", "premiere", "after effects", "lightroom", "indesign", "adobe",
+        "blender", "cinema 4d", "c4d", "maxon", "3ds max", "maya", "zbrush", "houdini",
+        "coreldraw", "figma", "sketch", "canva", "eagle", "obs", "jianying", "剪映", "capcut",
+        "davinci", "bambu", "prusa", "cura", "procreate", "krita", "gimp", "aseprite",
+        "格式工厂", "pr ", "ae ", "ps ", "ai ", "lrc", "cdr",
+    ]) {
+        return "设计创作";
+    }
+    if has_any(&[
+        "visual studio", "vscode", "code", "jetbrains", "intellij", "pycharm", "webstorm",
+        "clion", "goland", "rider", "datagrip", "android studio", "xcode", "git", "github",
+        "docker", "postman", "apifox", "wireshark", "fiddler", "navicat", "dbeaver",
+        "vmware", "virtualbox", "wsl", "powershell", "terminal", "终端", "python", "node",
+        "sublime", "notepad++", "unity", "unreal", "godot", "miniconda", "anaconda", "cmake",
+        "putty", "xshell", "mobaxterm", "termius", "tabby", "workbench", "mysql", "redis",
+    ]) {
+        return "开发工具";
+    }
+    if has_any(&[
+        "steam", "epic", "wegame", "battlenet", "战网", "ubisoft", "origin", "ea ", "riot",
+        "valorant", "league", "英雄联盟", "原神", "genshin", "星穹铁道", "star rail", "鸣潮",
+        "黑神话", "minecraft", "roblox", "xbox", "gog", "itch", "emu", "emulator", "雷电",
+        "mumu", "bluestacks", "uu加速器", "雷神", "biubiu", "饿饭", "加速器", "虎牙", "斗鱼",
+        "bilibili", "哔哩哔哩", "netflix", "爱奇艺", "优酷", "芒果", "腾讯视频", "抖音", "tiktok",
+        "spotify", "网易云", "qq音乐", "酷狗", "potplayer", "vlc", "mpv",
+    ]) {
+        return "游戏娱乐";
+    }
+    if has_any(&[
+        "夸克", "quark", "百度网盘", "baidunetdisk", "阿里云盘", "alipan", "115", "pikpak",
+        "onedrive", "google drive", "dropbox", "icloud", "迅雷", "thunder", "aria", "qbittorrent",
+        "idm", "motrix", "todesk", "向日葵", "sunlogin", "teamviewer", "anydesk", "uu远程",
+        "parsec", "clash", "v2ray", "shadowrocket", "flclash", "mihomo", "proxifier",
+        "wallpaper", "amd ", "nvidia", "intel", "geforce", "msi afterburner", "hwinfo",
+        "cpu-z", "gpu-z", "crystaldisk", "powertoys", "everything", "bandizip", "7-zip", "winrar",
+        "geek", "dism++", "ccleaner", "anki", "ok-ma", "1panel", "华为云", "tailscale", "zerotier",
+        "syncthing", "bitwarden", "1password", "keepass", "机智启动器", "utools", "listary",
+    ]) {
+        return "网盘与工具";
+    }
+    if has_any(&[
+        "chrome", "edge", "firefox", "brave", "arc", "vivaldi", "opera", "safari",
+        "微信", "wechat", "qq", "tim", "telegram", "discord", "slack", "teams", "zoom",
+        "腾讯会议", "钉钉", "dingtalk", "飞书", "feishu", "lark", "企业微信",
+        "word", "excel", "powerpoint", "outlook", "onenote", "wps", "office", "libreoffice",
+        "notion", "obsidian", "typora", "logseq", "语雀", "印象笔记", "pdf", "acrobat", "foxit",
+        "mail", "thunderbird", "网易邮箱",
+    ]) {
+        return "常用办公";
+    }
+    if p.is_dir() || has_any(&[
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".md", ".csv",
+        ".zip", ".rar", ".7z", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mkv", ".mp3", ".wav",
+    ]) {
+        return "文件夹与文档";
+    }
+    "其他应用"
+}
+
 fn shorten_label(s: &str, max_chars: usize) -> String {
     if s.chars().count() > max_chars {
         s.chars().take(max_chars.saturating_sub(1)).chain(['…']).collect()
@@ -300,7 +429,16 @@ impl App {
     pub fn shelf_sync(&mut self) {
         if self.away() { return; }
         self.shelf_drag = None;
-        if !self.cfg.shelf || self.cfg.groups.is_empty() {
+        if !self.cfg.shelf {
+            self.shelves.clear();
+            return;
+        }
+        static AUTO_RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if self.cfg.groups.is_empty() && !AUTO_RAN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            self.shelf_auto_classify(true);
+            return;
+        }
+        if self.cfg.groups.is_empty() {
             self.shelves.clear();
             return;
         }
@@ -622,6 +760,47 @@ impl App {
             card.dirty = false;
         }
         self.shelves = cards;
+    }
+
+    /// 智能扫描桌面并自动分类到桌面分组卡片（rebuild=true 全量重建，false 仅补充未归类的新增项）
+    pub fn shelf_auto_classify(&mut self, rebuild: bool) {
+        if self.away() { return; }
+        let items = scan_desktop_items();
+        if items.is_empty() && !rebuild { return; }
+        let was_empty = self.cfg.groups.is_empty();
+        if rebuild {
+            self.cfg.groups.clear();
+            for cat in CATEGORY_ORDER {
+                let list: Vec<String> = items.iter().filter(|p| classify_item(p) == cat).cloned().collect();
+                if !list.is_empty() {
+                    self.cfg.groups.push(config::Group { name: cat.into(), items: list, fold: false });
+                }
+            }
+        } else {
+            let mut seen: std::collections::HashSet<String> = self.cfg.groups.iter()
+                .flat_map(|g| g.items.iter())
+                .map(|p| p.to_lowercase())
+                .collect();
+            let mut added = false;
+            for p in items {
+                let key = p.to_lowercase();
+                if seen.contains(&key) { continue; }
+                seen.insert(key);
+                let cat = classify_item(&p);
+                if let Some(g) = self.cfg.groups.iter_mut().find(|g| g.name == cat) {
+                    g.items.push(p);
+                } else {
+                    self.cfg.groups.push(config::Group { name: cat.into(), items: vec![p], fold: false });
+                }
+                added = true;
+            }
+            if !added { return; }
+        }
+        self.cfg.save();
+        self.shelf_sync();
+        if rebuild || was_empty {
+            self.shelf_align(0, "");
+        }
     }
 
     /// 桌面分组卡片多选与对齐：
@@ -1296,6 +1475,9 @@ impl App {
                                 mi("一键对齐：当前列整齐排列", Act::ShelfAlign(2, gname.clone())),
                                 mi("一键对齐：全部卡片靠右排齐", Act::ShelfAlign(0, gname.clone())),
                                 mi("一键对齐：全部卡片靠左排齐", Act::ShelfAlign(1, gname)),
+                                sep(),
+                                mi("一键智能分类桌面（补充新增）", Act::ShelfAutoClassify(false)),
+                                mi("重新智能分类全部桌面", Act::ShelfAutoClassify(true)),
                                 sep(),
                                 mi("图标大小 28 px (紧凑)", Act::SetNum("shelf_icon", 28.0)).check((self.cfg.shelf_icon - 28.0).abs() < 4.0),
                                 mi("图标大小 38 px (标准)", Act::SetNum("shelf_icon", 38.0)).check((self.cfg.shelf_icon - 38.0).abs() < 4.0),

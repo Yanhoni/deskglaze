@@ -941,6 +941,10 @@ impl App {
         r.flip("显示桌面大垃圾桶", "desk_bin");
         r.slide("大垃圾桶透明度", "bin_alpha", pc);
         r.slide("大垃圾桶大小", "bin_size", |v| format!("{v:.0} px"));
+        r.head("资源管理器窗口玻璃化");
+        r.flip("开启资源管理器毛玻璃效果", "explorer_glass");
+        r.slide("资源管理器不透明度", "explorer_alpha", pc);
+        r.note("原生 DWM 亚克力边框 + 可调窗口透光度（零注入）；100% 时仅边框与标签栏毛玻璃、文字全实。");
         r.head(t!("set.edge"));
         r.slide(t!("set.border"), "edge", pc);
         r.slide(t!("set.shadow"), "shadow", pc);

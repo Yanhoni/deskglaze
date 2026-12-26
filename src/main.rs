@@ -6,6 +6,7 @@ mod lang;
 mod layer;
 mod shelf;
 mod binwidget;
+mod explorerglass;
 mod musicwidget;
 mod admin;
 mod app;
@@ -316,6 +317,7 @@ fn shutdown_clean(keep_shots: bool) {
     fx::stop();
     tray::stop();
     notify::quit();
+    explorerglass::restore_all();
     taskbar::restore(false);
     if let Some(cfg) = unsaved { let _ = cfg.save(); }
 }
@@ -375,6 +377,7 @@ fn main() {
             migrate::close_old();
             if let Some(h) = find_ctl() { unsafe { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); } std::thread::sleep(std::time::Duration::from_millis(1500)); }
             taskbar::restore(true);
+            explorerglass::restore_all();
             fx::rescue();
             notify::quit();
             return;

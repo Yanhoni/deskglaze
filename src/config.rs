@@ -129,12 +129,12 @@ opts! {
         apps_button = true, show_bin = true, apps_names = true, apps_tools = false, apps_junk = false, show_running = true, desk_here = false, labels = true, bounce = true, genie = true, panel_fx = true, wobble = false, click_min = true, wheel = false,
         bar = true, st_battery = true, st_percent = false, st_net = true, st_volume = true, st_control = true, dnd = false, admin = true,
         dock = true, lens = false, task_names = false, dot_accent = false, accent_auto = false, bar_bold = false, dim = false, hover_box = false, apps_end = false, stack = true, wins_here = true, tray_notes = true, tray_drag = false, bar_autohide = false, bar_sliver = false, lunar = true, badges = false,
-        slide_fx = true, dock_float = false, text_follow = false, shelf = true, shelf_ink_auto = true, glass_tint_auto = true, desk_bin = true,
+        slide_fx = true, dock_float = false, text_follow = false, shelf = true, shelf_ink_auto = true, glass_tint_auto = true, desk_bin = true, explorer_glass = true,
     }
     num {
         icon = 48.0, 28.0, 80.0; mag_scale = 1.6, 1.1, 2.2; gap = 6.0, 0.0, 24.0; radius = 0.30, 0.0, 0.5;
         hide_wait = 0.4, 0.0, 3.0; dock_w = 0.0, 0.0, 100.0; dock_h = 0.0, 0.0, 40.0; margin = 6.0, 0.0, 40.0;
-        alpha = 0.55, 0.0, 1.0; blur = 1.0, 0.0, 1.0; bar_alpha = 0.55, 0.0, 1.0; shelf_alpha = 0.45, 0.05, 1.0; shelf_icon = 38.0, 24.0, 72.0; bin_alpha = 0.32, 0.05, 0.95; bin_size = 136.0, 88.0, 220.0;
+        alpha = 0.55, 0.0, 1.0; blur = 1.0, 0.0, 1.0; bar_alpha = 0.55, 0.0, 1.0; shelf_alpha = 0.45, 0.05, 1.0; shelf_icon = 38.0, 24.0, 72.0; bin_alpha = 0.32, 0.05, 0.95; bin_size = 136.0, 88.0, 220.0; explorer_alpha = 0.90, 0.55, 1.0;
         bar_h = 30.0, 24.0, 48.0; bar_w = 100.0, 40.0, 100.0; bar_gap = 0.0, 0.0, 20.0; bar_radius = 0.0, 0.0, 24.0;
         bar_font = 13.0, 11.0, 18.0; bar_icon = 15.0, 12.0, 22.0; tray_max = 8.0, 0.0, 16.0; toast_secs = 5.0, 2.0, 20.0;
         panel_alpha = 0.80, 0.0, 1.0; panel_radius = 0.0, 0.0, 32.0;

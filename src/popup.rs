@@ -62,7 +62,7 @@ pub enum Act {
     /// 设置窗口：0 关闭 1 最小化 2 最大化；拖边调大小（1 左 2 右 4 上 8 下）；小节；搜索结果
     Win(u8), WinMove, WinSize(u8), Sec(usize), Jump(usize), FindClear, /** 在线更新：0 检查 1 下载 2 安装 */ Update(u8), /** 反馈问题，见 feedback.rs */ Bug(u8),
     /// 打开设置的某一页；控制中心模块开关、排序、恢复；应用面板样式；倒计时等灵动岛操作
-    Goto(usize), Ctl(u8), CtlMove(u8, i32), CtlReset, Monitor, OpenTray, KillProc(String), SetNum(&'static str, f32), ShelfRemove(String, String), ShelfMove(String, String, String), ShelfAlign(u8, String), ToggleMusicWin, MusicTop(bool), MusicAlpha(f32), MusicClose, MusicPlayer, /** 方案：(第几个, 是否保存) */ Slot(u8, bool), AppsView(u8), AppsViews, AppsSort(u8), AppsSortMenu, Layout(usize), IconDir, IconReset, Isle(crate::island::Do),
+    Goto(usize), Ctl(u8), CtlMove(u8, i32), CtlReset, Monitor, OpenTray, KillProc(String), SetNum(&'static str, f32), ShelfRemove(String, String), ShelfMove(String, String, String), ShelfAlign(u8, String), ShelfAutoClassify(bool), ToggleMusicWin, MusicTop(bool), MusicAlpha(f32), MusicClose, MusicPlayer, /** 方案：(第几个, 是否保存) */ Slot(u8, bool), AppsView(u8), AppsViews, AppsSort(u8), AppsSortMenu, Layout(usize), IconDir, IconReset, Isle(crate::island::Do),
     /** 面板里的动作 */ Ui(String), /** 开关、分段：(动作, 新的值) */ UiSet(String, String), /** 滑块 */ UiSlide(String), /** 画布：(动作, 位置, 倍数) */ UiAt(String, R, f32), /** 点了插件的提醒 */ PlugOpen(String), /** 插件前移 / 后移 */ PlugShift(String, i32), /** 按住拖动，给插件排序 */ PlugGrip(String), /** 允许 / 不许上灵动岛 */ IsleAllow(String), /** 这个应用的播放 / 进度不上灵动岛，再点一次恢复：(是进度, 应用, 显示名) */ IsleHush(bool, String, String), /** 岛上的活动前移 / 后移 */ IsleShift(String, i32), PlugPage(String), PlugSet(String, String), PlugSlide(String), PlugFocus(String), PlugReset, StoreGet(String), StoreList, /** 商店里选分类 */ StoreTab(String), /** 插件页只看哪一类 */ PlugKind(String), StoreClear, PlugDrop(String),
     /** 某块屏上的顶栏（假）/ Dock（真） */ Screen(String, bool), /** 托盘、灵动岛、通知放在哪块屏 */ Home(String),
 }
@@ -1927,6 +1927,9 @@ impl App {
                     }
                     self.each(|a| if matches!(a.pop, Some(Popup { kind: Kind::Apps, .. })) { a.draw_pop(); });
                 }
+                if *k == "explorer_alpha" {
+                    self.sync_explorer_glass();
+                }
                 if *k == "lens_power" {
                     self.g.lens_power = self.cfg.lens_power;
                     crate::lens::set_power(self.cfg.lens_power);
@@ -2327,6 +2330,12 @@ impl App {
                 let (mode, gname) = (*mode, gname.clone());
                 if matches!(self.pop, Some(Popup { kind: Kind::Menu(_), .. })) { self.close_pop(); }
                 self.home(|a| a.shelf_align(mode, &gname));
+                return;
+            }
+            Act::ShelfAutoClassify(rebuild) => {
+                let rebuild = *rebuild;
+                if matches!(self.pop, Some(Popup { kind: Kind::Menu(_), .. })) { self.close_pop(); }
+                self.home(|a| a.shelf_auto_classify(rebuild));
                 return;
             }
             Act::ToggleMusicWin => {
@@ -3204,6 +3213,7 @@ pub fn dock_menu_items(cfg: &crate::config::Config, id: &str, multi: bool) -> Ve
         sep(),
         mi("显示桌面分组卡片", Act::Toggle("shelf")).check(cfg.shelf),
         mi("显示桌面大垃圾桶", Act::Toggle("desk_bin")).check(cfg.desk_bin),
+        mi("一键智能分类桌面", Act::ShelfAutoClassify(false)),
         mi("打开 / 关闭独立音乐与歌词浮窗", Act::ToggleMusicWin),
         mi("系统托盘 (^)", Act::OpenTray),
         mi("资源与后台监视", Act::Monitor),
