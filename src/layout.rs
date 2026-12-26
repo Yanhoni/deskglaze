@@ -52,7 +52,15 @@ impl Layout {
         zones(c, "logo,app,menu", "", RIGHT);
         (self.put)(c);
     }
-    pub fn on(&self, c: &Config) -> bool { let mut n = c.clone(); self.put(&mut n); n == *c }
+    pub fn on(&self, c: &Config) -> bool {
+        let mut n = c.clone();
+        self.put(&mut n);
+        if !c.bar && n.dock && n.bar_pos == 0 {
+            n.bar = false;
+            if !n.apps_button && c.apps_button { n.apps_button = true; }
+        }
+        n == *c
+    }
 
     /// 缩略图：按套用后的配置画
     pub fn sample(&self, g: &Gfx, b: R) {

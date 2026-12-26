@@ -294,7 +294,7 @@ impl Icons {
     /// 同一路径换了内容时重新读取
     pub fn forget(&self, file: &str) { self.map.borrow_mut().retain(|k, _| !k.ends_with(file) || file.is_empty()); }
     /// 应用面板的图标由 apps_close 释放
-    pub fn retain(&self, f: impl Fn(&str) -> bool) { self.map.borrow_mut().retain(|k, _| k.starts_with(APP) || k.starts_with("file:") || k.starts_with(SHELF) || k.starts_with(TIP) || f(k)); }
+    pub fn retain(&self, f: impl Fn(&str) -> bool) { self.map.borrow_mut().retain(|k, _| k.starts_with(APP) || k.starts_with("file:") || k.starts_with(SHELF) || k.starts_with(crate::shelf::ICON_PREFIX) || k.starts_with(TIP) || f(k)); }
 }
 
 pub struct App {
@@ -317,6 +317,10 @@ pub struct App {
     pub spring: Option<crate::drop::Spring>,
     /// 插件放在屏幕上的画布
     pub layers: Vec<crate::layer::Layer>,
+    pub shelves: Vec<crate::shelf::ShelfCard>,
+    pub shelf_drag: Option<crate::shelf::ShelfDrag>,
+    pub desk_bin: Option<crate::binwidget::DeskBin>,
+    pub music_win: Option<crate::musicwidget::MusicWin>,
     /// 开始菜单最近一次出现
     start_at: Instant,
     pub st: Status,
@@ -490,14 +494,17 @@ fn look(g: &mut Gfx, c: &Config, ctl: HWND) {
     (g.pal, g.tones) = (if c.tones.is_some() { c.palette.max(1) } else { c.palette }, c.tones);
     let accent = if c.accent_auto { crate::wall::get().map(|w| w.tone).unwrap_or(c.accent) } else { c.accent };
     g.accent = rgba(accent, 1.0);
-    (g.edge, g.shadow) = (c.edge, c.shadow);
+    (g.edge, g.shadow, g.shadow_dist, g.shadow_angle, g.lens_power) = (c.edge, c.shadow, c.shadow_dist, c.shadow_angle, c.lens_power);
+    crate::lens::set_power(c.lens_power);
     g.set_font(c.font);
     fx::SPEED.store((c.speed * 100.0) as u32, SeqCst);
     view::set_ui(c.ui_scale, c.text_follow);
     crate::tile::LOOK.store((c.icon_look as u32) << 24 | if c.icon_look == 2 { accent } else { 0 }, SeqCst);
     (g.style, g.alpha, g.blur) = (c.style, c.alpha, c.blur);
+    g.glass_tint = (!c.glass_tint_auto).then_some(c.glass_tint);
     g.enable_glass(c.needs_glass());
-    crate::lens::set(c.lens && g.can_lens() && c.any_liquid(), ctl);
+    // 关闭重负载放大镜抓屏折射，只保留原生 GPU 毛玻璃 + 液态高光（零卡顿、不闪黑）
+    crate::lens::set(false, ctl);
     crate::tile::ON.store(c.tile, SeqCst);
 }
 
@@ -531,7 +538,7 @@ impl App {
             pop_from: String::new(), pressed: String::new(), win_order: vec![], tray_at: None, tray_menu: None, pending_launch: None, note_opened: vec![], pending_alerts: vec![], tray_drag: None, no_fx: vec![], redo_icon: vec![], fronts: vec![], fanning: false, busy: false, fit: Default::default(), at_corner: (0, 0),
             plugins, hot: 0, hot_bad: vec![], icons_due: false, status_due: false, prefs: None, tall: Default::default(), island: None, isle: Default::default(), undo: None, eq: None, level: Default::default(), lift: Default::default(), lift_at: Instant::now(), apps_geo: Default::default(), wheel: 0, dance: false, beating: false, beat_at: Instant::now(), eq2: None, born: Instant::now(),
             sub: None, menu_sub_hwnd: 0, leave: false, eat: false, extra: Default::default(), used: Default::default(), caret: Default::default(), shimmer: Default::default(), loading: Default::default(), glide: Default::default(), seen: Default::default(), note_open: Default::default(), cards: Default::default(), wraps: Default::default(), pack: pack(), shots: HashMap::new(), shot_i: 0,
-            g, cfg, ctl, scale, hz, screen, id, mon, rest: vec![], at: None, listers: vec![], st: Default::default(), room: vec![], spring: None, layers: vec![], start_at: Instant::now(),
+            g, cfg, ctl, scale, hz, screen, id, mon, rest: vec![], at: None, listers: vec![], st: Default::default(), room: vec![], spring: None, layers: vec![], shelves: vec![], shelf_drag: None, desk_bin: None, music_win: None, start_at: Instant::now(),
         };
         a.rebuild_rest(&all);
         a.wall();
@@ -574,6 +581,9 @@ impl App {
             a.sync_dock();
             a.plug_sync();
         }
+        a.shelf_sync();
+        a.bin_sync();
+        a.wall_lum_tick();
         Ok(a)
     }
 
@@ -670,7 +680,8 @@ impl App {
     pub fn plug_tick(&mut self) {
         if self.away() { return self.home(|a| a.plug_tick()); }
         if self.all_full() { return self.untimer(T_PLUG); }
-        let bar = self.shows_plugs();
+        let fallback_dock = !self.cfg.bar_on() && self.cfg.dock_on();
+        let bar = self.shows_plugs() || fallback_dock;
         self.plugins.theme(self.g.dark);
         let [b, d, i] = self.plugins.tick(self.ctl, sys::saver(), bar, self.cfg.tray_host);
         let seen = if self.plugins.counting() { self.plug_seen() } else { [false; 3] };
@@ -678,7 +689,7 @@ impl App {
         // 灵动岛正展开着某个插件：算出它面板里的变量，有变量的过一会儿再算
         let page = self.isle_plug().and_then(|id| self.plugins.view(&id));
         if i || c[2] || page.is_some() { self.island_update(); }
-        if b || c[0] { self.draw_bars(); }
+        if b || c[0] { self.draw_bars(); if fallback_dock { self.dirty_docks(); } }
         if d || c[1] { self.dirty_docks(); }
         match self.plugins.wait(bar, self.cfg.tray_host, seen).into_iter().chain(page).min() { Some(ms) => self.timer(T_PLUG, ms), None => self.untimer(T_PLUG) }
     }
@@ -686,7 +697,11 @@ impl App {
     /// 哪些位置的插件现在看得见：[顶栏, Dock, 灵动岛]。看不见的倒计时不必每秒刷新
     fn plug_seen(&mut self) -> [bool; 3] {
         let mut s = [false, false, !self.full && self.island.as_ref().is_some_and(|i| i.visible())];
-        self.each(|a| if !a.full { s[0] |= a.cfg.bar_on() && !a.bar.hidden(); s[1] |= a.cfg.dock_on() && !a.dock.hidden(); });
+        self.each(|a| if !a.full {
+            let dock_on = a.cfg.dock_on() && !a.dock.hidden();
+            s[0] |= (a.cfg.bar_on() && !a.bar.hidden()) || (!a.cfg.bar_on() && dock_on);
+            s[1] |= dock_on;
+        });
         s
     }
 
@@ -840,6 +855,7 @@ impl App {
         self.over();
         self.each(|a| a.draw_pop());
         self.draw_prefs();
+        self.home(|a| { a.layer_redraw(); a.shelf_sync(); a.bin_sync(); a.music_draw(); });
     }
     pub fn reload(&mut self) {
         let old = std::mem::replace(&mut self.cfg, Config::load());
@@ -934,10 +950,66 @@ impl App {
         self.island_update();
         self.draw_toast();
         self.layer_redraw();
+        self.shelf_rebuild();
+        self.bin_rebuild();
+        self.music_rebuild();
     }
+    /// 超轻量定期采样屏幕明暗极性（兼容 Wallpaper Engine 动态壁纸，节流 2.5s + 迟滞防抖）
+    pub fn wall_lum_tick(&mut self) {
+        if self.away() || !self.cfg.shelf_ink_auto || self.full { return; }
+        static STATE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+        {
+            let guard = STATE.lock().unwrap();
+            if guard.is_some_and(|(t, _)| t.elapsed().as_millis() < 2500) { return; }
+        }
+        let Some(l) = crate::wall::sample_screen_lum(self.screen) else { return };
+        let changed = {
+            let mut guard = STATE.lock().unwrap();
+            let next_bright = match *guard {
+                Some((_, prev)) => if prev { l >= 0.45 } else { l > 0.57 },
+                None => l > 0.52,
+            };
+            let diff = guard.is_none_or(|(_, prev)| prev != next_bright);
+            *guard = Some((std::time::Instant::now(), next_bright));
+            diff
+        };
+        if changed {
+            self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.music_draw(); });
+        }
+    }
+
     pub fn redraw_all(&mut self) {
         self.each(|a| { a.draw_bar(); a.layout_dock(); a.draw_pop(); });
         self.draw_prefs();
+        self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.bin_redraw(); a.music_draw(); });
+    }
+    /// 桌面卡片、桌面插件小组件（如 AI 用量）与音乐歌词小窗统一的文字颜色：
+    /// 手动选色时直接用 `shelf_ink`；自动模式时优先读取这块玻璃背后的实时桌面亮度（兼容动态壁纸），
+    /// 回退到全局实测亮度或静态壁纸亮度，再结合玻璃底色与透明度自适应深/浅文字。
+    pub fn desktop_ink(&self, alpha: f32, surf_lum: Option<f32>) -> u32 {
+        if !self.cfg.shelf_ink_auto {
+            return self.cfg.shelf_ink;
+        }
+        let wall_lum = surf_lum
+            .or_else(crate::wall::live_lum)
+            .or_else(crate::lens::live_lum)
+            .or_else(|| crate::wall::get().map(|w| (w.top + w.bot) * 0.5));
+        if let Some(wl) = wall_lum {
+            let tint_l = if !self.cfg.glass_tint_auto {
+                let c = self.cfg.glass_tint;
+                crate::wall::lum((c & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, ((c >> 16) & 0xFF) as f32 / 255.0)
+            } else if self.g.dark {
+                0.12
+            } else {
+                0.96
+            };
+            let eff = wl * (1.0 - alpha) + tint_l * alpha;
+            if eff > 0.52 { 0x111116 } else { 0xFFFFFF }
+        } else if self.g.dark {
+            0xFFFFFF
+        } else {
+            0x111116
+        }
     }
 
     pub fn dirty(&mut self) {
@@ -1140,6 +1212,7 @@ impl App {
             changed |= before != a.cfg.top_reserve(a.bar.blocked);
         });
         if changed { self.arrange_views(crate::desk::Change::AutoHide); }
+        self.home(|a| { a.shelf_follow(); a.bin_follow(); a.music_follow(); });
     }
     /// 菜单、面板还开着，或正按着/拖动图标时先不收起顶栏
     pub fn bar_busy(&self) -> bool {
@@ -1251,6 +1324,7 @@ impl App {
             if !full { a.bar.dirty = true; a.draw_bar(); a.dock.dirty = true; }
         });
         if !any { return; }
+        self.home(|a| { a.shelf_follow(); a.bin_follow(); a.music_follow(); });
         // 每块屏都全屏时插件全部暂停，退出后继续
         self.plug_tick();
         if self.full != was {
@@ -1298,7 +1372,7 @@ impl App {
                 let busy = !v.bar.hidden() && (v.pop.is_some() || v.bar.hold.is_some());
                 v.bar.dirty || v.bar.moving(&c, busy)
             });
-        self.fanning || crate::fade::busy() || self.fades().any(|p| p.fading()) || self.beating || self.prefs_moving() || bar_anim || self.lift.borrow().iter().any(|l| l.moving()) || self.apps_drag_scrolling() || self.dock.dirty || self.dock.moving(&self.cfg) || self.rest.iter().any(|v| v.dock.dirty || v.dock.moving(&self.cfg)) || self.island.as_ref().is_some_and(|i| i.moving())
+        self.fanning || crate::fade::busy() || self.fades().any(|p| p.fading()) || self.beating || self.prefs_moving() || bar_anim || self.lift.borrow().iter().any(|l| l.moving()) || self.apps_drag_scrolling() || self.dock.dirty || self.dock.moving(&self.cfg) || self.rest.iter().any(|v| v.dock.dirty || v.dock.moving(&self.cfg)) || self.island.as_ref().is_some_and(|i| i.moving()) || self.bin_moving() || self.music_moving()
     }
 
     /// 开着的各个面板
@@ -1314,6 +1388,8 @@ impl App {
         crate::fade::tick();
         for p in [&mut self.pop, &mut self.sub, &mut self.prefs, &mut self.toast].into_iter().chain(self.rest.iter_mut().flat_map(|v| [&mut v.pop, &mut v.sub])).flatten() { p.fade_step(); }
         if self.island.as_ref().is_some_and(|i| i.moving()) { self.island_tick(); }
+        self.bin_tick();
+        self.music_tick();
         if self.beating { self.beat_tick(); }
         if self.fanning { self.fanning = self.on_pop(|a| a.fan_tick()); }
         self.each(|a| a.drag_check());
@@ -1472,6 +1548,7 @@ impl App {
             Ev::Timer(T_REFRESH) => { self.untimer(T_REFRESH); self.refresh(); }
             Ev::Timer(T_CLOCK) => {
                 self.arm_clock();
+                self.wall_lum_tick();
                 if self.bar.minute_changed() {
                     // 「夜间自动」按钟点切换
                     if self.cfg.theme == 3 && self.cfg.dark() != self.g.dark { self.g.dark = self.cfg.dark(); self.redraw_all(); }
@@ -1518,7 +1595,10 @@ impl App {
             Ev::Timer(T_FIT) => self.fit_views(),
             Ev::Timer(T_SPRING) => self.spring_go(),
             Ev::Timer(T_START) => self.start_check(),
-            Ev::Timer(T_LAYER) => self.layer_tick(),
+            Ev::Timer(T_LAYER) => {
+                self.layer_tick();
+                self.wall_lum_tick();
+            }
             Ev::Timer(T_DESK) => { self.untimer(T_DESK); crate::desk::settle(); }
             Ev::Timer(T_TRAY_MENU) => self.home(|a| a.tray_menu_tick()),
             Ev::Timer(T_TRAY_OPEN) => { self.untimer(T_TRAY_OPEN); self.home(|a| a.tray_drag_open_pop()); }
@@ -1630,6 +1710,9 @@ impl App {
             }
             Ev::Wheel(h, d) => {
                 if self.layer_wheel(h, d) { return; }
+                if self.shelf_wheel(h, d) { return; }
+                if self.bin_wheel(h, d) { return; }
+                if self.music_wheel(h, d) { return; }
                 if h == self.bar.surf.hwnd.0 as isize {
                     match self.cfg.bar_wheel {
                         0 => if let (Some(a), Some((v, _))) = (&self.audio, self.st.vol) { a.set(v + d as f32 / 120.0 * 0.02); },
@@ -1642,6 +1725,7 @@ impl App {
                 else if self.is_pop(h) { self.pop_wheel(d); }
             }
             Ev::Key(h, k) => {
+                if VIRTUAL_KEY(k) == VK_ESCAPE && self.shelf_drag_cancel() { return; }
                 if VIRTUAL_KEY(k) == VK_ESCAPE && self.tray_drag.is_some() { self.tray_drag_cancel(); return; }
                 if VIRTUAL_KEY(k) == VK_ESCAPE && self.apps_drag_cancel(true) { return; }
                 if self.is_pop(h) { self.pop_key(k) }
@@ -1656,6 +1740,9 @@ impl App {
             },
             Ev::Cancel(h) => {
                 if self.layer_mouse(h, "cancel", 0) { return; }
+                if self.shelf_mouse(h, "cancel", 0, 0, 0) { return; }
+                if self.bin_mouse(h, "cancel", 0, 0, 0) { return; }
+                if self.music_mouse(h, "cancel", 0, 0, 0) { return; }
                 if matches!(&self.pop, Some(Popup { kind: Kind::Settings, drag: Some(_), .. })) && self.is_pop(h) {
                     return self.finish_prefs();
                 }
@@ -1664,9 +1751,9 @@ impl App {
                 else if h == self.bar.surf.hwnd.0 as isize { self.bar_lost(); }
                 else if h == self.dock.surf.hwnd.0 as isize { self.dock_lost(); }
             }
-            Ev::Drop(h, f, x, y) => if h == self.dock.surf.hwnd.0 as isize { self.dock_drop(f, x, y) } else { self.isle_drop(f) },
-            Ev::Over(h, x, y) => self.drag_over(h, x, y),
-            Ev::Out(h) => self.drag_out(h),
+            Ev::Drop(h, f, x, y) => if self.shelf_drop(h, f.clone()) {} else if self.bin_drop(h, f.clone()) {} else if h == self.dock.surf.hwnd.0 as isize { self.dock_drop(f, x, y) } else { self.isle_drop(f) },
+            Ev::Over(h, x, y) => { if self.bin_drag_over(h) { return; } self.drag_over(h, x, y); }
+            Ev::Out(h) => { if self.bin_drag_out(h) { return; } self.drag_out(h); }
             Ev::Start => { self.start_at = Instant::now(); self.start_check(); }
         }
     }
@@ -1749,6 +1836,9 @@ impl App {
         self.fit_arm();
         self.island_sync();
         self.isle_top();
+        self.shelf_sync();
+        self.bin_sync();
+        self.music_rebuild();
         self.timer(T_RESERVE, 1500);
         self.draw_prefs();
         self.dirty();
@@ -1758,6 +1848,10 @@ impl App {
         self.each(|a| a.rebuild_one());
         self.arrange();
         self.isle_top();
+        self.layer_rebuild();
+        self.shelf_rebuild();
+        self.bin_rebuild();
+        self.music_rebuild();
     }
     fn rebuild_one(&mut self) {
         if let (Ok(b), Ok(d)) = (Bar::new(&self.g, self.scale), Dock::new(&self.g, self.scale)) {
@@ -1780,6 +1874,7 @@ impl App {
                 }
                 self.draw_bars();
                 self.dirty_docks();
+                self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.bin_redraw(); a.music_draw(); });
             }
             NOTE_TRAY => { tray::save_seats(); let v = std::mem::take(&mut *tray::ALERT.lock().unwrap()); for e in v { self.alert(&e); }
                 self.sync_tray_dock(); self.draw_bar(); self.on_pop(|a| if matches!(a.pop, Some(Popup { kind: Kind::Tray, .. })) { a.draw_pop(); }); }
@@ -1822,6 +1917,7 @@ impl App {
                 if other { self.dirty_docks(); if !self.cfg.icons.is_empty() || self.shows("tasks") || self.shows("ime") { self.draw_bars(); } }
                 if other && self.prefs.is_some() { self.draw_prefs(); }
                 if other { self.home(|a| a.layer_draw()); }
+                if other { self.home(|a| a.shelf_draw()); }
                 if other && self.isle_pic_due() { self.island_draw(); }
                 // 图标陆续到达，攒一批再重绘整个面板
                 if apps && !self.icons_due { self.icons_due = true; self.timer(T_ICONS, 70); }
@@ -1838,6 +1934,7 @@ impl App {
                 let full = tasks::bin_cached();
                 let mut changed = false;
                 self.each(|a| if a.dock.bin_full != full { a.dock.bin_full = full; changed = true; });
+                self.home(|a| a.bin_state_changed(full));
                 if changed { self.dirty_docks(); }
             }
             NOTE_CLIP => self.isle_clip(),
@@ -1860,7 +1957,7 @@ impl App {
                 self.draw_prefs();
             }
             NOTE_INFO => self.on_pop(|a| if matches!(a.pop, Some(Popup { kind: Kind::Control, .. })) { a.draw_pop(); }),
-            NOTE_MEDIA => { self.plugins.media_changed(); self.plug_tick(); self.isle_progress(); self.island_update(); if self.plugins.at(plugin::Place::Dock).any(|p| p.cover) { self.dirty_docks(); } self.anim(); }
+            NOTE_MEDIA => { self.plugins.media_changed(); self.plug_tick(); self.isle_progress(); self.island_update(); if self.plugins.at(plugin::Place::Dock).any(|p| p.cover) { self.dirty_docks(); } self.home(|a| a.music_draw()); self.anim(); }
             NOTE_PLUGIN => {
                 let changed = self.plugins.drain(self.ctl);
                 let had_sets = !self.plugins.sets_out.is_empty();

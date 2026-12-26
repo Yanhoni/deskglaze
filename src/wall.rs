@@ -228,6 +228,34 @@ fn decode(path: &str, w: i32, h: i32) -> Option<Vec<u8>> {
     }
 }
 
+static LIVE_LUM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+/// 轻量实测屏幕亮度（0..1，兼容动态壁纸）
+pub fn live_lum() -> Option<f32> {
+    let v = LIVE_LUM.load(Relaxed);
+    (v <= 1000).then(|| v as f32 / 1000.0)
+}
+/// 超轻量采样屏幕 3 条 1px 横线估算实时背景明暗（<0.4ms，支持 Wallpaper Engine，零卡顿）
+pub fn sample_screen_lum(r: RECT) -> Option<f32> {
+    let w = (r.right - r.left).max(0);
+    let h = (r.bottom - r.top).max(0);
+    if w < 64 || h < 64 { return None; }
+    let mut vals: Vec<f32> = Vec::with_capacity(3);
+    for frac in [0.08f32, 0.16, 0.30] {
+        let y = r.top + (h as f32 * frac) as i32;
+        if let Some(rgb) = row(r.left, y, w) {
+            let b = (rgb & 0xFF) as f32 / 255.0;
+            let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+            let rr = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+            vals.push(lum(b, g, rr));
+        }
+    }
+    if vals.is_empty() { return None; }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let l = vals[vals.len() / 2].clamp(0.0, 1.0);
+    LIVE_LUM.store((l * 1000.0).round() as u32, Relaxed);
+    Some(l)
+}
+
 /// 屏幕上一行像素的代表色（按亮度取中位数，避开文字和图标）
 pub fn row(x: i32, y: i32, w: i32) -> Option<u32> {
     if w < 32 { return None; }

@@ -287,7 +287,7 @@ impl Plug {
             let call = j.call;
             let ok = std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
                 let r = match &j.work {
-                    Work::Run { cmd, secs } => crate::plugin::exec(cmd, &dir, *secs, 256).map(|o| (0, o)),
+                    Work::Run { cmd, secs } => crate::plugin::exec(cmd, &dir, *secs, 512).map(|o| (0, o)),
                     Work::Fetch { cfg, body, head } => fetch(cfg, body.as_deref(), *head, &format!("DeskGlaze-{}-{gen}-{call}", std::process::id())),
                 };
                 let _ = t.send(Msg::Done(id, gen, call, r));

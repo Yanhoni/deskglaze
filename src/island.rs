@@ -22,13 +22,15 @@ const TALL_BARE: f32 = 340.0;
 const THIN: f32 = 26.0;
 /// 歌词换句滑动的秒数
 pub const SLIDE: f64 = 0.42;
+/// 收起时多活动并排展示的段间分隔间距
+const SEG_GAP: f32 = 14.0;
 const GREEN: u32 = 0x30D158;
 const ORANGE: u32 = 0xFF9F0A;
 const RED: u32 = 0xFF453A;
 
 /// 岛上的操作
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Do { Media(u8), Timer(u32), Add(u32), Pause, Stop, Watch, WatchStop, Page(A), Focus(isize), File(usize), CopyFiles, ClearFiles, Clip(usize), ClearClips, Go, /** 固定展开 */ Keep, Prefs, /** 切到播放器窗口 */ Player, Seek, Mute, Quick(u8), /** 插件页里的按钮，见 Island::acts */ El(usize), /** 打开插件自己的面板 */ Panel(usize) }
+pub enum Do { Media(u8), Timer(u32), Add(u32), Pause, Stop, Watch, WatchStop, Page(A), Focus(isize), File(usize), CopyFiles, ClearFiles, Clip(usize), ClearClips, Go, /** 固定展开 */ Keep, Prefs, /** 切到播放器窗口 */ Player, /** 打开/关闭独立固定音乐浮窗 */ MusicWin, Seek, Mute, Quick(u8), /** 插件页里的按钮，见 Island::acts */ El(usize), /** 打开插件自己的面板 */ Panel(usize) }
 
 /// 短暂提示
 #[derive(Clone)]
@@ -377,20 +379,12 @@ impl App {
     fn isle_h(&self) -> f32 { if self.cfg.bar_on() && !self.cfg.low() { if self.notch() { self.cfg.bar_gap + self.cfg.bar_h } else { (self.cfg.bar_h - 2.0).max(26.0) } } else { 32.0 } }
     /// 贴住屏幕上沿的刘海；否则是悬浮的胶囊
     fn notch(&self) -> bool { self.isle_opt("shape") == 0 }
-    /// 收起时的 (宽, 高)；没有内容返回 None
-    fn island_compact(&self) -> Option<(f32, f32)> {
-        let i = self.island.as_ref()?;
+    /// 单个活动在收起胶囊里的逻辑宽度
+    fn isle_item_w(&self, a: A) -> f32 {
         let h = self.isle_h();
         let bold = self.cfg.bar_bold;
         let tw = |s: &str, step: f32| (self.g.width(s, 12.5, bold) / step).ceil() * step;
-        match &i.flash {
-            Some((Flash::Msg(_, _, t, s, _), _)) => return Some((64.0 + ((self.g.width(t, 12.5, true) / 8.0).ceil() * 8.0).max(self.g.width(s, 11.5, false)).clamp(90.0, 300.0), if s.is_empty() { h } else { h.max(46.0) })),
-            Some(_) => return Some((232.0, h)),
-            None => {}
-        }
-        if self.isle_line() { return Some(LINE_BOX); }
-        let (a, _) = self.stage();
-        let w = match a {
+        match a {
             A::Tools | A::Clips => if self.isle.rest.is_empty() { 80.0 } else { self.isle.rest.iter().map(|s| lead_w(s.0) + tw(&s.1, 6.0)).sum::<f32>() + (self.isle.rest.len() - 1) as f32 * 16.0 + 24.0 },
             A::Timer => h + tw(&hms(self.isle.left().unwrap_or(0.0)), 12.0) + 14.0,
             A::Watch => h + tw(&hms(self.isle.passed().unwrap_or(0.0)), 12.0) + 14.0,
@@ -404,17 +398,55 @@ impl App {
                 } else {
                     let b = p.isle_bar();
                     let lead = if p.cover || b.icon != 0 || b.value.is_some() { h } else { 14.0 };
-                    // 宽度取整，歌词换行时不频繁抖动
-                    lead + tw(&b.text, 24.0).clamp(24.0, 300.0) + if p.anim { 34.0 } else { 14.0 }
+                    lead + tw(&b.text, 24.0).clamp(24.0, 260.0) + if p.anim { 34.0 } else { 14.0 }
                 }
             }
-        };
+        }
+    }
+    /// 收起时横向并排显示的活动列表（主活动 + 其余正在进行的活动，宽屏下同时展示多段内容），以及实在放不下时退成小圆点的溢出项
+    fn isle_compact_items(&self) -> (Vec<A>, Vec<A>) {
+        let (primary, _) = self.stage();
+        let all = self.acts();
+        let max_w = (((self.screen.right - self.screen.left) as f32 / self.scale) * 0.72).clamp(360.0, 960.0);
+        let mut shown = vec![primary];
+        let mut total = self.isle_item_w(primary);
+        let mut overflow = vec![];
+        for a in all {
+            if a == primary || a == A::Tools { continue; }
+            let w = self.isle_item_w(a);
+            if total + SEG_GAP + w <= max_w {
+                shown.push(a);
+                total += SEG_GAP + w;
+            } else if overflow.len() < 2 {
+                overflow.push(a);
+            }
+        }
+        if primary != A::Tools && !self.isle.rest.is_empty() {
+            let w = self.isle_item_w(A::Tools);
+            if total + SEG_GAP + w <= max_w {
+                shown.push(A::Tools);
+            }
+        }
+        (shown, overflow)
+    }
+    /// 收起时的 (宽, 高)；没有内容返回 None
+    fn island_compact(&self) -> Option<(f32, f32)> {
+        let i = self.island.as_ref()?;
+        let h = self.isle_h();
+        match &i.flash {
+            Some((Flash::Msg(_, _, t, s, _), _)) => return Some((64.0 + ((self.g.width(t, 12.5, true) / 8.0).ceil() * 8.0).max(self.g.width(s, 11.5, false)).clamp(90.0, 300.0), if s.is_empty() { h } else { h.max(46.0) })),
+            Some(_) => return Some((232.0, h)),
+            None => {}
+        }
+        if self.isle_line() { return Some(LINE_BOX); }
+        let (shown, _) = self.isle_compact_items();
+        let w = shown.iter().map(|a| self.isle_item_w(*a)).sum::<f32>() + shown.len().saturating_sub(1) as f32 * SEG_GAP;
         Some((w, h))
     }
     /// 顶栏要让出的宽度
     pub fn island_gap(&self) -> f32 {
         if self.away() || self.cfg.low() || self.isle_quiet() || !self.island.as_ref().is_some_and(|i| i.visible()) { return 0.0; }
-        let n = if self.island.as_ref().is_some_and(|i| i.flash.is_some()) { 0 } else { self.stage().1.len() };
+        let n = if self.island.as_ref().is_some_and(|i| i.flash.is_some()) { 0 } else { self.isle_compact_items().1.len() };
         self.island_compact().map(|c| c.0 + if self.notch() { 28.0 } else { 16.0 } + n as f32 * 2.0 * (self.isle_h() + 6.0)).unwrap_or(0.0)
     }
     /// 展开后的宽度
@@ -457,9 +489,9 @@ impl App {
             p.isle_draw().iter().chain(page).filter_map(|o| match o { crate::canvas::Op::Img(_, f) => panel::pic_file(&p.id, &p.dir, f), _ => None })
         }).map(|f| f.to_string_lossy().into_owned()).collect()
     }
-    /// 图片读好后岛要不要补画：展开着，或者收起时的画布里有图片
+    /// 图片读好后岛要不要补画：展开着，或者收起时的并排画布里有图片
     pub fn isle_pic_due(&self) -> bool {
-        self.island.as_ref().is_some_and(|i| i.open || i.visible() && matches!(self.stage().0, A::Plug(k) | A::Music(k) if self.plugins.list[k].isle_draw().iter().any(|o| matches!(o, crate::canvas::Op::Img(..)))))
+        self.island.as_ref().is_some_and(|i| i.open || i.visible() && self.isle_compact_items().0.into_iter().any(|a| matches!(a, A::Plug(k) | A::Music(k) if self.plugins.list[k].isle_draw().iter().any(|o| matches!(o, crate::canvas::Op::Img(..))))))
     }
     /// 正展开着看的插件：它面板里的变量要跟着更新
     pub fn isle_plug(&self) -> Option<String> {
@@ -685,6 +717,7 @@ impl App {
                 return;
             }
             Do::Player => return self.isle_player(),
+            Do::MusicWin => return self.music_toggle(),
             Do::Seek => return,
             Do::Mute => return self.run(Act::Mute),
             Do::Quick(k) => {
@@ -710,7 +743,7 @@ impl App {
     }
 
     /// 切到正在播放的应用；它收在托盘里时重新打开
-    fn isle_player(&mut self) {
+    pub(crate) fn isle_player(&mut self) {
         let Some(app) = media::get(|n| n.app.to_lowercase()).filter(|a| !a.is_empty()) else { return };
         if let Some(h) = self.wins.iter().find(|w| w.aumid.to_lowercase() == app || w.exe.to_lowercase().ends_with(&app)).map(|w| w.hwnd) { return self.win_show(h); }
         if app.contains('!') { return tasks::launch(&format!("shell:AppsFolder\\{app}"), ""); }
@@ -742,8 +775,9 @@ impl App {
         let compact = self.island_compact();
         let vol = self.accent_fg();
         let (line, quiet) = (self.isle_line(), self.isle_quiet());
-        let (act, rest) = self.stage();
-        let rest = if line { vec![] } else { rest };
+        let (act, _) = self.stage();
+        let (compact_items, rest) = if line { (vec![act], vec![]) } else { self.isle_compact_items() };
+        let seg_ws: Vec<f32> = compact_items.iter().map(|a| self.isle_item_w(*a)).collect();
         let (pages, hh, style, rows) = (self.pages(), self.isle_h(), self.isle_opt("look"), self.isle_opt("lines") as usize);
         let (dnd, muted, dark, bat, bar_bold) = (self.cfg.dnd, self.st.vol.is_some_and(|v| v.1), self.g.dark, self.st.battery, self.cfg.bar_bold);
         // 文件图标：读好之前先画通用图标
@@ -945,7 +979,11 @@ impl App {
                 }
                 let mut ex = r.x + r.w - 14.0;
                 // 没有标题可点的插件页，打开面板的按钮放在这里
-                let own = match act { A::Plug(k) if plugins[k].isle_bare() && !els.is_empty() && !plugins[k].panel.is_empty() => Some((0xE8A7, Do::Panel(k), false)), _ => None };
+                let own = match act {
+                    A::Plug(k) if plugins[k].isle_bare() && !els.is_empty() && !plugins[k].panel.is_empty() => Some((0xE8A7, Do::Panel(k), false)),
+                    A::Music(_) => Some((0xE8A7, Do::MusicWin, false)),
+                    _ => None,
+                };
                 for (ic, d, on) in [(0xE713, Do::Prefs, false), (if st.keep { 0xE77A } else { 0xE718 }, Do::Keep, st.keep)].into_iter().chain(own) {
                     ex -= 30.0;
                     let q = R::new(ex, r.y + 6.0, 28.0, 28.0);
@@ -1148,68 +1186,79 @@ impl App {
                     }
                 }
             } else {
-                let q = R::new(r.x + r.h * 0.18, r.y + r.h * 0.18, r.h * 0.64, r.h * 0.64);
-                let tx = r.x + r.h;
-                let line = |g: &Gfx, s: &str, c: C, x: f32, e: f32| g.text(s, R::new(x, r.y, e - x, r.h), 12.5, bar_bold, Al::L, c);
-                let e = r.x + r.w - 10.0;
-                match act {
-                    A::Tools | A::Clips if !st.rest.is_empty() => {
-                        let mut x = r.x + 12.0;
-                        for (n, (k, t, v)) in st.rest.iter().enumerate() {
-                            if n > 0 { g.fill(R::new(x - 8.5, r.y + r.h * 0.3, 1.0, r.h * 0.4), 0.0, faint); }
-                            let (cx, cy) = (x + 7.5, r.y + r.h / 2.0);
-                            match k {
-                                1 => {
-                                    // 小表盘，指针跟着时间走
-                                    g.ring(cx, cy, 6.8, 1.5, 1.0, white);
-                                    for (a, len) in [(v / 720.0, 3), (v % 60.0 / 60.0, 5)] { let a = a * std::f32::consts::TAU; for d in 0..=len * 2 { let d = d as f32 * 0.5; g.circle(cx + d * a.sin(), cy - d * a.cos(), 0.75, white); } }
+                let total_seg: f32 = seg_ws.iter().sum::<f32>() + seg_ws.len().saturating_sub(1) as f32 * SEG_GAP;
+                let mut sx = r.x + ((r.w - total_seg) * 0.5).max(0.0);
+                let multi = compact_items.len() > 1;
+                for (si, (&sa, &sw_raw)) in compact_items.iter().zip(&seg_ws).enumerate() {
+                    if si > 0 {
+                        g.fill(R::new(sx - SEG_GAP * 0.5 - 0.5, r.y + r.h * 0.26, 1.0, r.h * 0.48), 0.0, faint);
+                    }
+                    let sw = if multi { sw_raw.min((r.x + r.w - sx).max(0.0)) } else { r.w };
+                    let sr = R::new(sx, r.y, sw, r.h);
+                    let q = R::new(sr.x + sr.h * 0.18, sr.y + sr.h * 0.18, sr.h * 0.64, sr.h * 0.64);
+                    let tx = sr.x + sr.h;
+                    let line = |g: &Gfx, s: &str, c: C, x: f32, e: f32| g.text(s, R::new(x, sr.y, (e - x).max(0.0), sr.h), 12.5, bar_bold, Al::L, c);
+                    let e = sr.x + sr.w - 10.0;
+                    match sa {
+                        A::Tools | A::Clips if !st.rest.is_empty() => {
+                            let mut x = sr.x + 12.0;
+                            for (n, (k, t, v)) in st.rest.iter().enumerate() {
+                                if n > 0 { g.fill(R::new(x - 8.5, sr.y + sr.h * 0.3, 1.0, sr.h * 0.4), 0.0, faint); }
+                                let (cx, cy) = (x + 7.5, sr.y + sr.h / 2.0);
+                                match k {
+                                    1 => {
+                                        g.ring(cx, cy, 6.8, 1.5, 1.0, white);
+                                        for (a, len) in [(v / 720.0, 3), (v % 60.0 / 60.0, 5)] { let a = a * std::f32::consts::TAU; for d in 0..=len * 2 { let d = d as f32 * 0.5; g.circle(cx + d * a.sin(), cy - d * a.cos(), 0.75, white); } }
+                                    }
+                                    2 => {
+                                        let q = R::new(cx - 7.5, cy - 7.5, 15.0, 15.0);
+                                        g.fill(q, 3.8, rgba(0xFFFFFF, 0.96));
+                                        g.clip(Some(R::new(q.x, q.y, q.w, 4.4)));
+                                        g.fill(q, 3.8, rgba(0xFF453A, 1.0));
+                                        g.clip(None);
+                                        g.text(&format!("{v:.0}"), R::new(q.x - 2.0, q.y + 3.6, q.w + 4.0, 11.4), 9.0, true, Al::C, rgba(0x1C1C1E, 1.0));
+                                    }
+                                    3 => crate::weather::icon(g, R::new(cx - 8.0, cy - 8.0, 16.0, 16.0), &crate::weather::Now { temp: 0, code: *v as u32 / 2, day: *v as u32 % 2 == 1 }, if soft { white } else { rgba(0xE4E8F0, 1.0) }),
+                                    4 | 5 => ring(g, R::new(cx - 8.0, cy - 8.0, 16.0, 16.0), v / 100.0, rgba(if *v < 60.0 { GREEN } else if *v < 85.0 { ORANGE } else { RED }, 1.0)),
+                                    _ => crate::bar::battery(g, x, cy, (*v % 1000.0) as u8, *v >= 1000.0),
                                 }
-                                2 => {
-                                    let q = R::new(cx - 7.5, cy - 7.5, 15.0, 15.0);
-                                    g.fill(q, 3.8, rgba(0xFFFFFF, 0.96));
-                                    g.clip(Some(R::new(q.x, q.y, q.w, 4.4)));
-                                    g.fill(q, 3.8, rgba(0xFF453A, 1.0));
-                                    g.clip(None);
-                                    g.text(&format!("{v:.0}"), R::new(q.x - 2.0, q.y + 3.6, q.w + 4.0, 11.4), 9.0, true, Al::C, rgba(0x1C1C1E, 1.0));
-                                }
-                                3 => crate::weather::icon(g, R::new(cx - 8.0, cy - 8.0, 16.0, 16.0), &crate::weather::Now { temp: 0, code: *v as u32 / 2, day: *v as u32 % 2 == 1 }, if soft { white } else { rgba(0xE4E8F0, 1.0) }),
-                                4 | 5 => ring(g, R::new(cx - 8.0, cy - 8.0, 16.0, 16.0), v / 100.0, rgba(if *v < 60.0 { GREEN } else if *v < 85.0 { ORANGE } else { RED }, 1.0)),
-                                _ => crate::bar::battery(g, x, cy, (*v % 1000.0) as u8, *v >= 1000.0),
+                                let lead = lead_w(*k);
+                                let w = (g.width(t, 12.5, bar_bold) / 6.0).ceil() * 6.0;
+                                g.text(t, R::new(x + lead, sr.y, w + 2.0, sr.h), 12.5, bar_bold, Al::L, white);
+                                x += lead + w + 16.0;
                             }
-                            let lead = lead_w(*k);
-                            let w = (g.width(t, 12.5, bar_bold) / 6.0).ceil() * 6.0;
-                            g.text(t, R::new(x + lead, r.y, w + 2.0, r.h), 12.5, bar_bold, Al::L, white);
-                            x += lead + w + 16.0;
+                        }
+                        A::Tools | A::Clips => { let n = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; g.text(&crate::config::fmt_time("HH:mm", &n), sr, 12.5, bar_bold, Al::C, white); }
+                        A::Timer => { badge(g, sa, q); line(g, &hms(st.left().unwrap_or(0.0).ceil()), or, tx, e); }
+                        A::Watch => { badge(g, sa, q); line(g, &hms(st.passed().unwrap_or(0.0)), or, tx, e); }
+                        A::Job(k) => { badge(g, sa, q); line(g, &st.jobs[k].name, white, tx, e - 42.0); if st.jobs[k].pct >= 0.0 { g.text(&format!("{:.0}%", st.jobs[k].pct * 100.0), R::new(e - 42.0, sr.y, 40.0, sr.h), 12.0, true, Al::R, tint(&st.jobs[k])); } }
+                        A::Shelf => { badge(g, sa, q); line(g, &t!("island.files", st.shelf.len()), white, tx, e); }
+                        A::Privacy => { badge(g, sa, q); line(g, st.cam.as_ref().or(st.mic.as_ref()).map(String::as_str).unwrap_or(""), white, tx, e); }
+                        A::Music(k) | A::Plug(k) => {
+                            let p = &plugins[k];
+                            if !p.isle_draw().is_empty() {
+                                let iw = p.isle_w();
+                                let ck = (sr.w / iw).min(sr.h / THIN).clamp(0.01, 1.0);
+                                let dw = iw * ck;
+                                let cr = R::new(sr.x + (sr.w - dw) / 2.0, sr.y + (sr.h - THIN * ck) / 2.0, dw, THIN * ck);
+                                g.ink.set(if soft && !lit { 2 } else { 1 });
+                                crate::canvas::draw(g, cr, ck, s / ck, p.isle_draw(), |f, sz| crate::panel::pic_file(&p.id, &p.dir, f).and_then(|path| icons.pic(&path.to_string_lossy(), sz)));
+                                g.ink.set(0);
+                            } else {
+                                let b = p.isle_bar();
+                                let (text, lead) = (&b.text, p.cover || b.icon != 0 || b.value.is_some());
+                                if lead { badge(g, sa, q); }
+                                let k = media::get(|n| { let (v, c) = n.lines(); c.and_then(|c| v.get(c)).filter(|l| l.1 == *text).map(|l| ease(((n.position() + 0.15 - l.0) / 0.3) as f32)) }).flatten().unwrap_or(1.0);
+                                let (a, b) = (if lead { tx } else { sr.x + 14.0 }, if p.anim { sr.x + sr.w - 38.0 } else { e });
+                                g.text(text, R::new(a, sr.y + (1.0 - k) * 9.0, (b - a).max(0.0), sr.h), 12.5, bar_bold, Al::L, C { a: 0.25 + 0.75 * k, ..white });
+                                if p.anim { beats(g, R::new(sr.x + sr.w - 32.0, sr.y + sr.h * 0.22, 20.0, sr.h * 0.56)); }
+                            }
                         }
                     }
-                    A::Tools | A::Clips => { let n = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; g.text(&crate::config::fmt_time("HH:mm", &n), r, 12.5, bar_bold, Al::C, white); }
-                    A::Timer => { badge(g, act, q); line(g, &hms(st.left().unwrap_or(0.0).ceil()), or, tx, e); }
-                    A::Watch => { badge(g, act, q); line(g, &hms(st.passed().unwrap_or(0.0)), or, tx, e); }
-                    A::Job(k) => { badge(g, act, q); line(g, &st.jobs[k].name, white, tx, e - 42.0); if st.jobs[k].pct >= 0.0 { g.text(&format!("{:.0}%", st.jobs[k].pct * 100.0), R::new(e - 42.0, r.y, 40.0, r.h), 12.0, true, Al::R, tint(&st.jobs[k])); } }
-                    A::Shelf => { badge(g, act, q); line(g, &t!("island.files", st.shelf.len()), white, tx, e); }
-                    A::Privacy => { badge(g, act, q); line(g, st.cam.as_ref().or(st.mic.as_ref()).map(String::as_str).unwrap_or(""), white, tx, e); }
-                    A::Music(k) | A::Plug(k) => {
-                        let p = &plugins[k];
-                        if !p.isle_draw().is_empty() {
-                            let iw = p.isle_w();
-                            let ck = (r.w / iw).min(r.h / THIN).clamp(0.01, 1.0);
-                            let dw = iw * ck;
-                            let cr = R::new(r.x + (r.w - dw) / 2.0, r.y + (r.h - THIN * ck) / 2.0, dw, THIN * ck);
-                            g.ink.set(if soft && !lit { 2 } else { 1 });
-                            // 伸缩途中图片按最终大小取，不必每帧重新读一份
-                            crate::canvas::draw(g, cr, ck, s / ck, p.isle_draw(), |f, sz| crate::panel::pic_file(&p.id, &p.dir, f).and_then(|path| icons.pic(&path.to_string_lossy(), sz)));
-                            g.ink.set(0);
-                        } else {
-                            let b = p.isle_bar();
-                            let (text, lead) = (&b.text, p.cover || b.icon != 0 || b.value.is_some());
-                            if lead { badge(g, act, q); }
-                            // 歌词换句时从下面滑上来
-                            let k = media::get(|n| { let (v, c) = n.lines(); c.and_then(|c| v.get(c)).filter(|l| l.1 == *text).map(|l| ease(((n.position() + 0.15 - l.0) / 0.3) as f32)) }).flatten().unwrap_or(1.0);
-                            let (a, b) = (if lead { tx } else { r.x + 14.0 }, if p.anim { r.x + r.w - 38.0 } else { e });
-                            g.text(text, R::new(a, r.y + (1.0 - k) * 9.0, b - a, r.h), 12.5, bar_bold, Al::L, C { a: 0.25 + 0.75 * k, ..white });
-                            if p.anim { beats(g, R::new(r.x + r.w - 32.0, r.y + r.h * 0.22, 20.0, r.h * 0.56)); }
-                        }
+                    if multi {
+                        hits.push((R::new(sr.x, 0.0, sr.w, sr.y + sr.h), Do::Page(sa)));
                     }
+                    sx += sw_raw + SEG_GAP;
                 }
             }
             if fade { g.unlayer(); } else { g.clip(None); }
@@ -1284,9 +1333,14 @@ impl App {
         let click = press && !i.open && !line;
         if click { return; }
         let over = i.mouse.is_some() || (i.open && p.x >= s.x && p.x < s.x + s.w && p.y >= s.y && p.y < s.y + s.h);
-        // 停在小圆点上：等点击，不展开主活动
-        let dot = !i.open && i.flash.is_none() && i.mouse.is_some_and(|m| i.hits.iter().any(|h| h.0.has(m.0, m.1) && matches!(h.1, Do::Page(_))));
-        if over != i.open && !dot && i.flash.is_none() {
+        // 悬停在多活动胶囊的某个分段上时，直接切到该活动并展开
+        let hover_seg = if !i.open && i.flash.is_none() {
+            i.mouse.and_then(|m| i.hits.iter().rfind(|h| h.0.has(m.0, m.1)).and_then(|h| match h.1 { Do::Page(a) => Some(a), _ => None }))
+        } else { None };
+        if over != i.open && i.flash.is_none() {
+            if over {
+                if let Some(sa) = hover_seg { self.isle.page = Some(sa); }
+            }
             i.open = over;
             // 收起后回到最要紧的活动，不停在工具页
             if !over && self.isle.page.is_some_and(|a| matches!(a, A::Tools | A::Clips | A::Shelf) || self.minor(a)) { self.isle.page = None; }
@@ -1316,8 +1370,17 @@ impl App {
         let m = i.surf.to_logical(x, y);
         let hit = i.hits.iter().rfind(|h| h.0.has(m.0, m.1)).map(|h| h.1);
         match (b, hit) {
-            // 点一下胶囊立即展开；中键播放 / 暂停
+            // 点一下胶囊（或其中任意活动分段）立即展开到对应活动；中键播放 / 暂停
             (0, None) if !i.open => { i.open = true; i.flash = None; self.island_update(); self.anim(); self.isle_show(); self.timer(T_ISLE, 600); }
+            (0, Some(Do::Page(sa))) if !i.open => {
+                self.isle.page = Some(sa);
+                i.open = true;
+                i.flash = None;
+                self.island_update();
+                self.anim();
+                self.isle_show();
+                self.timer(T_ISLE, 600);
+            }
             (2, _) => self.isle_do(Do::Media(1)),
             (0, Some(Do::El(n))) if self.isle_at(n, m) => {}
             (0, Some(d)) => self.isle_do(d),

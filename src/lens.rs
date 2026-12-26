@@ -34,9 +34,9 @@ struct Free<T>(T);
 unsafe impl<T> Send for Free<T> {}
 
 struct Core { dev: Free<ID3D11Device>, wake: isize, gen: usize, ui: isize }
-/// 一块玻璃：窗口位置（屏幕物理像素）、窗口内的圆角矩形、模糊强度
+/// 一块玻璃：窗口位置（屏幕物理像素）、窗口内的圆角矩形、模糊强度、实时背景亮度(0..1)
 #[derive(Clone)]
-struct Slot { id: usize, x: i32, y: i32, w: i32, h: i32, shapes: Vec<([f32; 4], f32)>, blur: f32, scale: f32, chain: Free<IDXGISwapChain1>, on: bool, dirty: bool, first_frame: FirstFrame }
+struct Slot { id: usize, x: i32, y: i32, w: i32, h: i32, shapes: Vec<([f32; 4], f32)>, blur: f32, scale: f32, chain: Free<IDXGISwapChain1>, on: bool, dirty: bool, first_frame: FirstFrame, lum: Option<f32> }
 
 /// 只有要求等待首帧的面板才延后切换画刷。尺寸改变时交换链要重新分配。
 #[derive(Clone, Copy, Default)]
@@ -64,6 +64,12 @@ static NEXT: AtomicUsize = AtomicUsize::new(1);
 /// 自检统计：捕获到的帧数、实际重画的次数
 pub static SEEN: AtomicU32 = AtomicU32::new(0);
 pub static DREW: AtomicU32 = AtomicU32::new(0);
+/// 实时桌面背景亮度均值（0..=1000，u32::MAX 表示尚未采样），支持动态壁纸（如 Wallpaper Engine）
+static LIVE_LUM: AtomicU32 = AtomicU32::new(u32::MAX);
+pub fn live_lum() -> Option<f32> {
+    let v = LIVE_LUM.load(Relaxed);
+    (v <= 1000).then(|| v as f32 / 1000.0)
+}
 
 /// 取景时要略过的窗口（我们自己的）
 static KIN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
@@ -74,6 +80,15 @@ pub fn hide(h: HWND, on: bool) {
 }
 
 pub fn on() -> bool { CORE.lock().unwrap().is_some() }
+/// 液态折射强度百分比（0..200，默认 100）
+static POWER: AtomicU32 = AtomicU32::new(100);
+pub fn set_power(p: f32) {
+    let v = (p.clamp(0.0, 2.5) * 100.0).round() as u32;
+    if POWER.swap(v, Relaxed) != v {
+        for s in SLOTS.lock().unwrap().iter_mut() { s.dirty = true; }
+        wake();
+    }
+}
 /// 我们自己的面板正在淡入淡出、滑动：这一小会儿屏幕上的变化是自己造成的，不必重新取景。
 /// 取景要系统把整个画面另外合成一遍，动画途中反复取会让系统掉帧；停稳后会补看一次
 static HUSH: Mutex<Option<Instant>> = Mutex::new(None);
@@ -132,8 +147,12 @@ impl Pane {
         };
         let chain = chain.map_err(|e| log(&format!("液态玻璃画布: {e}"))).ok()?;
         let id = NEXT.fetch_add(1, Relaxed);
-        SLOTS.lock().unwrap().push(Slot { id, x: 0, y: 0, w: 0, h: 0, shapes: vec![], blur: 1.0, scale, chain: Free(chain.clone()), on: false, dirty: false, first_frame: FirstFrame::default() });
+        SLOTS.lock().unwrap().push(Slot { id, x: 0, y: 0, w: 0, h: 0, shapes: vec![], blur: 1.0, scale, chain: Free(chain.clone()), on: false, dirty: false, first_frame: FirstFrame::default(), lum: None });
         Some(Pane { id, chain })
+    }
+    /// 当前这块玻璃背后实测的桌面亮度（0..1，含动态壁纸）
+    pub fn lum(&self) -> Option<f32> {
+        SLOTS.lock().unwrap().iter().find(|s| s.id == self.id).and_then(|s| s.lum)
     }
     fn edit(&self, f: impl FnOnce(&mut Slot) -> bool) {
         let hit = SLOTS.lock().unwrap().iter_mut().find(|s| s.id == self.id).is_some_and(|s| { let d = f(s); s.dirty |= d; d });
@@ -206,12 +225,11 @@ float4 ps(float4 v : SV_Position) : SV_Target {
   float2 n = float2(sd(p + float2(.5, 0)) - sd(p - float2(.5, 0)), sd(p + float2(0, .5)) - sd(p - float2(0, .5)));
   n /= max(length(n), .001);
   float m = push * (1 - sqrt(saturate(1 - e * e)));
-  float3 c = e > .02 ? float3(soft(p - n * m * .9).r, soft(p - n * m).g, soft(p - n * m * 1.1).b) : soft(p);
+  float3 c = e > .02 ? float3(soft(p - n * m * .98).r, soft(p - n * m).g, soft(p - n * m * 1.02).b) : soft(p);
   float l = dot(c, float3(.2126, .7152, .0722));
-  c = l + (c - l) * 1.3;
+  c = l + (c - l) * 1.18;
   float g = dot(n, float2(-.55, -.835));
   c += pow(abs(g), 2.5) * smoothstep(.72, 1, e) * (g > 0 ? .34 : .20);
-  c -= smoothstep(.0, .8, e) * (1 - smoothstep(.8, 1, e)) * .05;
   return float4(saturate(c) * cov, cov);
 }"#;
 
@@ -349,16 +367,34 @@ impl Finder {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         unsafe {
             let kin = KIN.lock().unwrap().clone();
-            if kin != self.kin {
-                let mut v: Vec<HWND> = kin.iter().map(|h| HWND(*h as _)).filter(|h| IsWindow(Some(*h)).as_bool()).collect();
+            // 关键：先过滤掉隐藏窗口再判断 24 个上限！
+            // 平时屏幕可见的玻璃窗口通常 <= 24 个，所有卡片可共用同一份稳定排除名单，
+            // 动画壁纸刷新时 0 次重复调用 MagSetWindowFilterList，彻底消除动态背景下的黑块与闪烁。
+            let mut vis: Vec<isize> = kin.iter().copied().filter(|h| {
+                let hw = HWND(*h as _);
+                IsWindow(Some(hw)).as_bool() && IsWindowVisible(hw).as_bool()
+            }).collect();
+            let mut desired: Vec<isize> = if vis.len() <= 24 {
+                vis
+            } else {
+                vis.retain(|h| {
+                    let mut wr = RECT::default();
+                    GetWindowRect(HWND(*h as _), &mut wr).is_ok()
+                        && wr.right > r.left && wr.left < r.right
+                        && wr.bottom > r.top && wr.top < r.bottom
+                });
+                if vis.len() > 24 { vis.truncate(24); }
+                vis
+            };
+            desired.sort_unstable();
+            if desired != self.kin {
+                let mut hwnds: Vec<HWND> = desired.iter().map(|h| HWND(*h as _)).collect();
                 let set = |v: &mut Vec<HWND>| MagSetWindowFilterList(self.mag, MW_FILTERMODE_EXCLUDE, v.len() as i32, v.as_mut_ptr()).ok();
-                // 屏多、面板多时名单太长，系统会拒绝；退一步只排除正显示着的，不能让整个液态玻璃停掉
-                if set(&mut v).is_err() {
-                    v.retain(|h| IsWindowVisible(*h).as_bool());
-                    set(&mut v)?;
-                    // 名单里没有隐藏的窗口，它们随时可能显示出来，下次重新设
-                    self.kin = vec![0];
-                } else { self.kin = kin; }
+                if set(&mut hwnds).is_err() {
+                    if hwnds.len() > 24 { hwnds.truncate(24); }
+                    let _ = set(&mut hwnds);
+                }
+                self.kin = desired;
             }
             if self.size != (w, h) {
                 for q in [self.host, self.mag] { let _ = SetWindowPos(q, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); }
@@ -374,13 +410,36 @@ impl Drop for Finder { fn drop(&mut self) { unsafe { let _ = DestroyWindow(self.
 
 /// 一块玻璃上次取到的景。后面一直没有真的变化（只是我们自己在动，比如音乐条）就逐渐放慢取景
 struct Seen { back: Screen, r: RECT, px: Vec<u8>, at: Instant, wait: Duration, due: bool }
-/// 突然取到的黑画面，持续这么久才当真
-const DOUBT: Duration = Duration::from_millis(400);
-/// 画面有一半以上是纯黑。放大镜接口偶尔会把窗口后面的内容取成黑的，直接显示出来就是闪一下
+/// 突然取到的黑画面，持续这么久才当真（避免动态壁纸下放大镜偶发黑帧闪出黑色卡片）
+const DOUBT: Duration = Duration::from_millis(1800);
+/// 画面有超过 22% 以上是纯黑。放大镜接口偶尔会把窗口后面的内容取成黑的或半黑，直接显示出来就是闪一下黑框
 fn black(px: &[u8]) -> bool {
     let (mut n, mut k) = (0usize, 0usize);
-    for p in px.chunks_exact(4).step_by(61) { n += 1; k += (p[0] < 4 && p[1] < 4 && p[2] < 4) as usize; }
-    n > 0 && k * 2 >= n
+    for p in px.chunks_exact(4).step_by(61) { n += 1; k += (p[0] < 5 && p[1] < 5 && p[2] < 5) as usize; }
+    n > 0 && k * 9 >= n * 2
+}
+/// 采样背景平均亮度（0..1，BGRA 字节序）
+fn sample_lum(px: &[u8]) -> f32 {
+    let (mut sum, mut n) = (0.0f64, 0u64);
+    for p in px.chunks_exact(4).step_by(67) {
+        sum += (p[0] as f64 * 0.0722 + p[1] as f64 * 0.7152 + p[2] as f64 * 0.2126) / 255.0;
+        n += 1;
+    }
+    if n == 0 { 0.5 } else { (sum / n as f64) as f32 }
+}
+/// 与上一帧相比，平均亮度是否突然暴跌（放大镜偶发把亮壁纸截成暗灰/黑块）
+fn dimmed(now: &[u8], old: &[u8]) -> bool {
+    if now.len() != old.len() || now.len() < 256 { return false; }
+    let avg = |px: &[u8]| -> f32 {
+        let (mut sum, mut n) = (0u64, 0u64);
+        for p in px.chunks_exact(4).step_by(67) {
+            sum += p[0] as u64 + p[1] as u64 + p[2] as u64;
+            n += 1;
+        }
+        if n == 0 { 0.0 } else { sum as f32 / (n as f32 * 3.0) }
+    };
+    let (a0, a1) = (avg(old), avg(now));
+    a0 > 80.0 && a1 < a0 * 0.42
 }
 /// 和上一帧相比，有没有整行或整列突然变成纯黑：只有一条取坏时，玻璃边上会闪一道黑
 fn striped(now: &[u8], old: &[u8], w: usize) -> bool {
@@ -427,12 +486,17 @@ fn run(dev: &ID3D11Device, ev: isize, gen: usize) -> Result<()> {
         let mut sizes: HashMap<usize, (u32, u32)> = HashMap::new();
         // 正在怀疑取坏了的玻璃：从何时开始
         let mut doubt: HashMap<usize, Instant> = HashMap::new();
+        // 每块玻璃最近一次确认的明暗极性（带迟滞区间与冷却，防动态壁纸边缘反复跳变）
+        let mut bright_state: HashMap<usize, (bool, Instant)> = HashMap::new();
         let (mut idle, mut drawn) = (Instant::now(), Instant::now() - Duration::from_secs(1));
         let mut retry_first_frame = false;
         // 连续多帧的变化都没碰到玻璃（别处在放视频、打字）时，整屏对比放慢到每秒 20 次；
         // 对比的是「上次看的那一帧」和最新一帧，放慢不会漏掉变化，一碰到玻璃就回到全速
         const LAZY: Duration = Duration::from_millis(50);
+        // 动态壁纸下每块玻璃最低取景间隔，避免单帧连续缩放放大镜 10 次触发 DWM 闪烁
+        const MIN_CAP: Duration = Duration::from_millis(45);
         let (mut calm, mut loaded, mut held) = (0u32, Instant::now(), false);
+        let mut rr_cursor: usize = 0;
         loop {
             // 有推迟的取景就按时醒来；取景器是窗口，消息要及时处理，否则会拖住系统广播
             let nap = seen.values().filter(|s| s.due).map(|s| s.wait.saturating_sub(s.at.elapsed()).as_millis() as u32 + 1).min().unwrap_or(if eyes.is_empty() { INFINITE } else { 1000 });
@@ -458,6 +522,7 @@ fn run(dev: &ID3D11Device, ev: isize, gen: usize) -> Result<()> {
                 sizes.retain(|k, _| v.iter().any(|s| s.id == *k));
                 seen.retain(|k, _| v.iter().any(|s| s.id == *k && s.on));
                 doubt.retain(|k, _| v.iter().any(|s| s.id == *k && s.on));
+                bright_state.retain(|k, _| v.iter().any(|s| s.id == *k && s.on));
                 out
             };
             if live.is_empty() {
@@ -527,7 +592,13 @@ fn run(dev: &ID3D11Device, ev: isize, gen: usize) -> Result<()> {
             if !fake {
                 if find.is_none() { find = Some(Finder::new()?); }
                 let fi = find.as_mut().unwrap();
-                for (q, m) in live.iter().zip(&at) {
+                let n_live = live.len();
+                let start = if n_live > 0 { rr_cursor % n_live } else { 0 };
+                let mut cap_budget: usize = 2;
+                let mut stepped = false;
+                for offset in 0..n_live {
+                    let idx = (start + offset) % n_live;
+                    let (q, m) = (&live[idx], &at[idx]);
                     let e = &eyes[m];
                     if !e.ready { continue; }
                     let need = reach(q, &e.r);
@@ -535,23 +606,30 @@ fn run(dev: &ID3D11Device, ev: isize, gen: usize) -> Result<()> {
                     let touched = !e.diff.is_empty() && touched(&e.diff, e.pitch, q, (e.r.left, e.r.top));
                     hit |= touched;
                     let old = seen.get_mut(&q.id).filter(|s| within(&need, &s.r));
+                    let is_init = old.is_none();
                     let (r, wait) = match old {
                         Some(s) => {
                             s.due |= touched;
                             if !s.due || quiet || s.at.elapsed() < s.wait { continue; }
+                            if cap_budget == 0 { continue; }
                             (s.r, s.wait)
                         }
                         None => (need, Duration::ZERO),
                     };
+                    if !is_init {
+                        cap_budget = cap_budget.saturating_sub(1);
+                        if !stepped { rr_cursor = (idx + 1) % n_live; stepped = true; }
+                    }
                     let ok = fi.take(r)?;
                     let bad = |s: Option<&Seen>| VIEW.with(|v| {
                         let v = v.borrow();
-                        black(&v.2) && !s.is_some_and(|s| black(&s.px)) || s.is_some_and(|s| s.r == r && striped(&v.2, &s.px, v.0 as usize))
+                        black(&v.2) && !s.is_some_and(|s| black(&s.px))
+                            || s.is_some_and(|s| s.r == r && (striped(&v.2, &s.px, v.0 as usize) || dimmed(&v.2, &s.px)))
                     });
                     if ok && bad(seen.get(&q.id)) {
                         if doubt.entry(q.id).or_insert_with(Instant::now).elapsed() < DOUBT {
-                            // 留着上一帧，马上再取；新面板还没有上一帧，就先不画玻璃
-                            if let Some(s) = seen.get_mut(&q.id) { (s.at, s.wait, s.due) = (Instant::now(), Duration::from_millis(16), true); }
+                            // 留着上一帧，稍后再取；新面板还没有上一帧，就先不画玻璃
+                            if let Some(s) = seen.get_mut(&q.id) { (s.at, s.wait, s.due) = (Instant::now(), Duration::from_millis(32), true); }
                             continue;
                         }
                     }
@@ -559,7 +637,7 @@ fn run(dev: &ID3D11Device, ev: isize, gen: usize) -> Result<()> {
                     if !ok && q.first_frame.pending { retry_first_frame = true; }
                     let same = !ok || VIEW.with(|v| seen.get(&q.id).is_some_and(|s| s.r == r && s.px == v.borrow().2));
                     if same {
-                        let wait = (wait * 2).clamp(Duration::from_millis(16), Duration::from_millis(120));
+                        let wait = (wait * 2).clamp(MIN_CAP, Duration::from_millis(160));
                         if let Some(s) = seen.get_mut(&q.id) { (s.at, s.wait, s.due) = (Instant::now(), wait, !ok); }
                         continue;
                     }
@@ -567,10 +645,40 @@ fn run(dev: &ID3D11Device, ev: isize, gen: usize) -> Result<()> {
                     let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
                     let (back, mut px) = match seen.remove(&q.id) { Some(s) if (s.back.w, s.back.h) == (w, h) => (s.back, s.px), _ => (Screen::new(dev, w, h)?, vec![]) };
                     VIEW.with(|v| std::mem::swap(&mut px, &mut v.borrow_mut().2));
+                    let cur_lum = sample_lum(&px);
                     ctx.UpdateSubresource(&back.tex, 0, None, px.as_ptr() as _, w * 4, 0);
                     ctx.GenerateMips(&back.srv);
-                    seen.insert(q.id, Seen { back, r, px, at: Instant::now(), wait: Duration::ZERO, due: false });
+                    seen.insert(q.id, Seen { back, r, px, at: Instant::now(), wait: MIN_CAP, due: false });
                     fresh.push(q.id);
+                    // 更新实时背景亮度，深/浅极性翻转时自动通知界面重绘桌面文字颜色
+                    let mut notify_ink = false;
+                    {
+                        let mut slots = SLOTS.lock().unwrap();
+                        if let Some(sl) = slots.iter_mut().find(|s| s.id == q.id) {
+                            sl.lum = Some(match sl.lum { Some(old) => old * 0.55 + cur_lum * 0.45, None => cur_lum });
+                        }
+                        let (mut sum, mut cnt) = (0.0f32, 0u32);
+                        for sl in slots.iter() {
+                            if sl.on { if let Some(l) = sl.lum { sum += l; cnt += 1; } }
+                        }
+                        if cnt > 0 { LIVE_LUM.store(((sum / cnt as f32).clamp(0.0, 1.0) * 1000.0).round() as u32, Relaxed); }
+                    }
+                    let next_bright = match bright_state.get(&q.id) {
+                        Some(&(prev, t)) => {
+                            if t.elapsed() < Duration::from_millis(1200) { prev }
+                            else if prev { cur_lum >= 0.45 } else { cur_lum > 0.57 }
+                        }
+                        None => { notify_ink = true; cur_lum > 0.52 }
+                    };
+                    if bright_state.get(&q.id).is_none_or(|&(prev, _)| prev != next_bright) {
+                        bright_state.insert(q.id, (next_bright, Instant::now()));
+                        notify_ink = true;
+                    }
+                    if notify_ink {
+                        if let Some(c) = CORE.lock().unwrap().as_ref().filter(|c| c.gen == gen) {
+                            let _ = PostMessageW(Some(HWND(c.ui as _)), crate::WM_NOTE, WPARAM(crate::NOTE_WALL), LPARAM(0));
+                        }
+                    }
                 }
             }
             if hit || !fresh.is_empty() || !doubt.is_empty() || seen.values().any(|s| s.due) { calm = 0; } else if took { calm += 1; }
@@ -608,9 +716,11 @@ fn run(dev: &ID3D11Device, ev: isize, gen: usize) -> Result<()> {
                 ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
                 for (r, rad) in &q.shapes {
                     if r[2] <= 1.0 || r[3] <= 1.0 { continue; }
+                    let power = POWER.load(Relaxed) as f32 / 100.0;
                     let short = r[2].min(r[3]);
-                    let band = (short * 0.42).min(26.0 * q.scale).max(2.0);
-                    let c = Consts { rect: *r, off: [(q.x - ox) as f32, (q.y - oy) as f32], tex: [back.w as f32, back.h as f32], rad: rad.min(short / 2.0), band, push: band * 1.7, lod: q.blur * 3.6 };
+                    let band = (short * 0.42).min((26.0 * (0.45 + 0.55 * power.min(2.0))) * q.scale).max(2.0);
+                    let push = band * 1.7 * power;
+                    let c = Consts { rect: *r, off: [(q.x - ox) as f32, (q.y - oy) as f32], tex: [back.w as f32, back.h as f32], rad: rad.min(short / 2.0), band, push, lod: q.blur * 3.6 };
                     ctx.UpdateSubresource(&cb, 0, None, &c as *const _ as _, 0, 0);
                     ctx.RSSetScissorRects(Some(&[RECT { left: r[0] as i32 - 1, top: r[1] as i32 - 1, right: (r[0] + r[2]) as i32 + 2, bottom: (r[1] + r[3]) as i32 + 2 }]));
                     ctx.Draw(3, 0);

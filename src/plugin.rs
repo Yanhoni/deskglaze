@@ -570,6 +570,8 @@ impl Plugin {
     pub fn visible(&self) -> bool { self.on && !self.is_slot() && (!self.bar.text.is_empty() || self.bar.icon != 0) && !self.plain() }
     /// 只是一套主题：没有程序、文字和面板，不占地方
     fn plain(&self) -> bool { !self.looks.is_empty() && !self.alive() && self.text.is_empty() && self.panel.is_empty() && self.err.is_empty() }
+    /// 顶栏关闭时回落到 Dock 显示的顶栏插件（跳过纯主题、托盘插槽与全屏装饰图层如 snow）
+    pub fn dock_fallback(&self) -> bool { self.on && self.place == Place::Bar && !self.is_slot() && !self.plain() && !self.may("layer") }
     /// 会上灵动岛的插件（不管现在有没有内容）；官方的灵动岛是岛本身，不算
     pub fn joins(&self) -> bool { self.id != ISLE && (self.place == Place::Island || self.isle_on) }
     /// 现在在岛上的话，有多要紧。没写 island 的老写法只当小圆点，不占住胶囊

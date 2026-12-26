@@ -4,6 +4,9 @@
 #[macro_use]
 mod lang;
 mod layer;
+mod shelf;
+mod binwidget;
+mod musicwidget;
 mod admin;
 mod app;
 mod autostart;
