@@ -941,6 +941,7 @@ impl App {
         r.flip("显示桌面大垃圾桶", "desk_bin");
         r.slide("大垃圾桶透明度", "bin_alpha", pc);
         r.slide("大垃圾桶大小", "bin_size", |v| format!("{v:.0} px"));
+        r.flip("显示桌面便利贴（文字 / 图片 / GIF）", "desk_note");
         r.head("资源管理器窗口玻璃化");
         r.flip("开启资源管理器毛玻璃效果", "explorer_glass");
         r.slide("资源管理器不透明度", "explorer_alpha", pc);

@@ -62,7 +62,7 @@ pub enum Act {
     /// 设置窗口：0 关闭 1 最小化 2 最大化；拖边调大小（1 左 2 右 4 上 8 下）；小节；搜索结果
     Win(u8), WinMove, WinSize(u8), Sec(usize), Jump(usize), FindClear, /** 在线更新：0 检查 1 下载 2 安装 */ Update(u8), /** 反馈问题，见 feedback.rs */ Bug(u8),
     /// 打开设置的某一页；控制中心模块开关、排序、恢复；应用面板样式；倒计时等灵动岛操作
-    Goto(usize), Ctl(u8), CtlMove(u8, i32), CtlReset, Monitor, OpenTray, KillProc(String), SetNum(&'static str, f32), ShelfRemove(String, String), ShelfMove(String, String, String), ShelfAlign(u8, String), ShelfAutoClassify(bool), ToggleMusicWin, MusicTop(bool), MusicAlpha(f32), MusicClose, MusicPlayer, /** 方案：(第几个, 是否保存) */ Slot(u8, bool), AppsView(u8), AppsViews, AppsSort(u8), AppsSortMenu, Layout(usize), IconDir, IconReset, Isle(crate::island::Do),
+    Goto(usize), Ctl(u8), CtlMove(u8, i32), CtlReset, Monitor, OpenTray, KillProc(String), SetNum(&'static str, f32), ShelfRemove(String, String), ShelfMove(String, String, String), ShelfAlign(u8, String), ShelfAutoClassify(bool), NoteNew, NoteEdit(u32), NoteQuote(u32), NotePickMedia(u32), NoteClearMedia(u32), NoteFrameless(u32), NoteResetRot(u32), NoteResetScale(u32), NoteTop(u32, bool), NoteDelete(u32), ToggleMusicWin, MusicTop(bool), MusicAlpha(f32), MusicClose, MusicPlayer, /** 方案：(第几个, 是否保存) */ Slot(u8, bool), AppsView(u8), AppsViews, AppsSort(u8), AppsSortMenu, Layout(usize), IconDir, IconReset, Isle(crate::island::Do),
     /** 面板里的动作 */ Ui(String), /** 开关、分段：(动作, 新的值) */ UiSet(String, String), /** 滑块 */ UiSlide(String), /** 画布：(动作, 位置, 倍数) */ UiAt(String, R, f32), /** 点了插件的提醒 */ PlugOpen(String), /** 插件前移 / 后移 */ PlugShift(String, i32), /** 按住拖动，给插件排序 */ PlugGrip(String), /** 允许 / 不许上灵动岛 */ IsleAllow(String), /** 这个应用的播放 / 进度不上灵动岛，再点一次恢复：(是进度, 应用, 显示名) */ IsleHush(bool, String, String), /** 岛上的活动前移 / 后移 */ IsleShift(String, i32), PlugPage(String), PlugSet(String, String), PlugSlide(String), PlugFocus(String), PlugReset, StoreGet(String), StoreList, /** 商店里选分类 */ StoreTab(String), /** 插件页只看哪一类 */ PlugKind(String), StoreClear, PlugDrop(String),
     /** 某块屏上的顶栏（假）/ Dock（真） */ Screen(String, bool), /** 托盘、灵动岛、通知放在哪块屏 */ Home(String),
 }
@@ -1529,6 +1529,7 @@ impl App {
         if self.layer_mouse(h, "move", 0) { return; }
         if self.shelf_mouse(h, "move", 0, x, y) { return; }
         if self.bin_mouse(h, "move", 0, x, y) { return; }
+        if self.note_mouse(h, "move", 0, x, y) { return; }
         if self.music_mouse(h, "move", 0, x, y) { return; }
         if !self.away() && self.tray_drag_move(h, x, y) { return; }
         if h == self.dock.surf.hwnd.0 as isize { crate::fx::warm(); return self.dock_move(x, y); }
@@ -1652,6 +1653,7 @@ impl App {
         if self.layer_mouse(h, "leave", 0) { return; }
         if self.shelf_mouse(h, "leave", 0, 0, 0) { return; }
         if self.bin_mouse(h, "leave", 0, 0, 0) { return; }
+        if self.note_mouse(h, "leave", 0, 0, 0) { return; }
         if self.music_mouse(h, "leave", 0, 0, 0) { return; }
         if self.is_isle(h) { return self.island_leave(); }
         if h == self.dock.surf.hwnd.0 as isize {
@@ -1698,6 +1700,7 @@ impl App {
         if self.layer_mouse(h, "down", b) { return; }
         if self.shelf_mouse(h, "down", b, x, y) { return; }
         if self.bin_mouse(h, "down", b, x, y) { return; }
+        if self.note_mouse(h, "down", b, x, y) { return; }
         if self.music_mouse(h, "down", b, x, y) { return; }
         if h == self.dock.surf.hwnd.0 as isize { return self.dock_down(b, x, y); }
         if h == self.bar.surf.hwnd.0 as isize { return self.bar_down(b, x, y, false); }
@@ -1787,6 +1790,7 @@ impl App {
         if self.layer_mouse(h, "up", b) { return; }
         if self.shelf_mouse(h, "up", b, x, y) { return; }
         if self.bin_mouse(h, "up", b, x, y) { return; }
+        if self.note_mouse(h, "up", b, x, y) { return; }
         if self.music_mouse(h, "up", b, x, y) { return; }
         if !self.away() && self.tray_drag_up(h, b, x, y) { return; }
         if h == self.dock.surf.hwnd.0 as isize { return self.dock_up(b, x, y); }
@@ -1938,7 +1942,7 @@ impl App {
                 if *k == "shelf_icon" {
                     self.home(|a| a.shelf_sync());
                 } else if matches!(*k, "shelf_alpha" | "alpha" | "blur" | "edge" | "shadow" | "shadow_dist" | "shadow_angle" | "lens_power") {
-                    self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.music_draw(); });
+                    self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.note_draw_all(); a.music_draw(); });
                 }
                 if matches!(*k, "bin_alpha" | "bin_size" | "alpha" | "blur" | "edge" | "shadow" | "shadow_dist" | "shadow_angle" | "lens_power") {
                     self.home(|a| a.bin_redraw());
@@ -2286,6 +2290,7 @@ impl App {
                     if k == "shelf_icon" { a.shelf_sync(); } else { a.shelf_redraw(); }
                     a.layer_redraw();
                     a.bin_redraw();
+                    a.note_draw_all();
                     a.music_draw();
                 });
                 return;
@@ -2315,7 +2320,7 @@ impl App {
                     self.cfg.shelf_ink_auto = false;
                 }
                 self.apply(&old);
-                self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.music_draw(); });
+                self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.note_draw_all(); a.music_draw(); });
                 return;
             }
             Act::ShelfRemove(gname, target) => {
@@ -2336,6 +2341,12 @@ impl App {
                 let rebuild = *rebuild;
                 if matches!(self.pop, Some(Popup { kind: Kind::Menu(_), .. })) { self.close_pop(); }
                 self.home(|a| a.shelf_auto_classify(rebuild));
+                return;
+            }
+            Act::NoteNew | Act::NoteEdit(_) | Act::NoteQuote(_) | Act::NotePickMedia(_) | Act::NoteClearMedia(_) | Act::NoteFrameless(_) | Act::NoteResetRot(_) | Act::NoteResetScale(_) | Act::NoteTop(_, _) | Act::NoteDelete(_) => {
+                let act_c = a.clone();
+                if matches!(self.pop, Some(Popup { kind: Kind::Menu(_), .. })) { self.close_pop(); }
+                self.home(|app| { app.note_action(&act_c); });
                 return;
             }
             Act::ToggleMusicWin => {
@@ -3213,6 +3224,8 @@ pub fn dock_menu_items(cfg: &crate::config::Config, id: &str, multi: bool) -> Ve
         sep(),
         mi("显示桌面分组卡片", Act::Toggle("shelf")).check(cfg.shelf),
         mi("显示桌面大垃圾桶", Act::Toggle("desk_bin")).check(cfg.desk_bin),
+        mi("显示桌面便利贴", Act::Toggle("desk_note")).check(cfg.desk_note),
+        mi("新建桌面便利贴", Act::NoteNew),
         mi("一键智能分类桌面", Act::ShelfAutoClassify(false)),
         mi("打开 / 关闭独立音乐与歌词浮窗", Act::ToggleMusicWin),
         mi("系统托盘 (^)", Act::OpenTray),

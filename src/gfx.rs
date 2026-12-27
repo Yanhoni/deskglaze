@@ -732,6 +732,61 @@ impl Gfx {
             self.rt.SetTransform(&old);
         }
     }
+    /// 在当前 D2D 变换基础上绕 (cx, cy) 顺时针旋转 deg 度后执行绘制，结束后自动恢复原变换
+    pub fn rotated(&self, cx: f32, cy: f32, deg: f32, f: impl FnOnce()) {
+        if deg.abs() < 0.01 {
+            f();
+            return;
+        }
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.rt.GetTransform(&mut old);
+            let rad = deg.to_radians();
+            let (c, sn) = (rad.cos(), rad.sin());
+            let rot = Matrix3x2 {
+                M11: c,
+                M12: sn,
+                M21: -sn,
+                M22: c,
+                M31: cx - cx * c + cy * sn,
+                M32: cy - cx * sn - cy * c,
+            };
+            let next = Matrix3x2 {
+                M11: rot.M11 * old.M11 + rot.M12 * old.M21,
+                M12: rot.M11 * old.M12 + rot.M12 * old.M22,
+                M21: rot.M21 * old.M11 + rot.M22 * old.M21,
+                M22: rot.M21 * old.M12 + rot.M22 * old.M22,
+                M31: rot.M31 * old.M11 + rot.M32 * old.M21 + old.M31,
+                M32: rot.M31 * old.M12 + rot.M32 * old.M22 + old.M32,
+            };
+            self.rt.SetTransform(&next);
+            f();
+            self.rt.SetTransform(&old);
+        }
+    }
+    /// 在当前 D2D 变换基础上按 (sx, sy) 缩放局部坐标后执行绘制，结束后自动恢复原变换
+    pub fn scaled(&self, sx: f32, sy: f32, f: impl FnOnce()) {
+        if (sx - 1.0).abs() < 0.001 && (sy - 1.0).abs() < 0.001 {
+            f();
+            return;
+        }
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.rt.GetTransform(&mut old);
+            let sc = Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: 0.0, M32: 0.0 };
+            let next = Matrix3x2 {
+                M11: sc.M11 * old.M11 + sc.M12 * old.M21,
+                M12: sc.M11 * old.M12 + sc.M12 * old.M22,
+                M21: sc.M21 * old.M11 + sc.M22 * old.M21,
+                M22: sc.M21 * old.M12 + sc.M22 * old.M22,
+                M31: sc.M31 * old.M11 + sc.M32 * old.M21 + old.M31,
+                M32: sc.M31 * old.M12 + sc.M32 * old.M22 + old.M32,
+            };
+            self.rt.SetTransform(&next);
+            f();
+            self.rt.SetTransform(&old);
+        }
+    }
     /// 玻璃板：柔和定向阴影、底色、描边
     pub fn plate(&self, r: R, rad: f32, (style, alpha): (u8, f32)) {
         if style == crate::config::CLEAR {
