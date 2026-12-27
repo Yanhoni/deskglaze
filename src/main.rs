@@ -10,6 +10,8 @@ mod bundled;
 mod explorerglass;
 mod musicwidget;
 mod notewidget;
+mod folderwidget;
+mod vault;
 mod admin;
 mod app;
 mod autostart;
@@ -144,6 +146,8 @@ pub const NOTE_NICS: usize = 26;
 pub const NOTE_BADGE: usize = 27;
 pub const NOTE_SLOT: usize = 31;
 pub const NOTE_NOTE: usize = 32;
+pub const NOTE_FOLDER: usize = 33;
+pub const NOTE_VAULT: usize = 34;
 pub const NOTE_UPDATE: usize = 40;
 /// 管理员助手启动好了，可以给它派活
 pub const NOTE_HELPER: usize = 42;

@@ -58,6 +58,8 @@ static PENDING_MEDIA: Mutex<Option<(u32, String)>> = Mutex::new(None);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NHit {
     Drag,
+    NewNote,
+    DrawToggle,
     Edit,
     PickMedia,
     NextQuote,
@@ -65,6 +67,9 @@ enum NHit {
     Close,
     Rotate,
     Resize,
+    PenColor(u32),
+    UndoStroke,
+    ClearStrokes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,6 +78,14 @@ enum DragMode {
     Move,
     Rotate,
     Resize,
+    Draw,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stroke {
+    pub color: u32,
+    pub width: f32,
+    pub pts: Vec<(f32, f32)>,
 }
 
 pub struct MediaFrame {
@@ -100,6 +113,10 @@ pub struct NoteData {
     pub media_path: String,
     pub text: String,
     pub quote_idx: usize,
+    /// 0 为透明液态玻璃，非 0 为便利贴纸底色（如暖黄 0xFFF2A6）
+    pub tint: u32,
+    /// 手写/涂鸦笔迹（卡片本地基础坐标）
+    pub strokes: Vec<Stroke>,
 }
 
 impl NoteData {
@@ -115,6 +132,8 @@ impl NoteData {
             media_path: String::new(),
             text: QUOTES[0].to_string(),
             quote_idx: 0,
+            tint: 0xFFF2A6,
+            strokes: vec![],
         }
     }
 }
@@ -127,6 +146,9 @@ pub struct NoteWin {
     pub win_size: (f32, f32),
     pub mouse_local: (f32, f32),
     pub hover: bool,
+    pub drawing: bool,
+    pub pen_color: u32,
+    active_stroke: Option<Stroke>,
     drag_mode: DragMode,
     moved: bool,
     grab_offset: (f32, f32),
@@ -165,13 +187,44 @@ fn unesc_text(s: &str) -> String {
     out
 }
 
+fn encode_strokes(strokes: &[Stroke]) -> String {
+    strokes
+        .iter()
+        .filter(|s| s.pts.len() >= 2)
+        .map(|s| {
+            let pts: Vec<String> = s.pts.iter().map(|(x, y)| format!("{x:.1},{y:.1}")).collect();
+            format!("{:06X}:{}", s.color & 0xFFFFFF, pts.join(";"))
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn decode_strokes(raw: &str) -> Vec<Stroke> {
+    let mut out = Vec::new();
+    for seg in raw.split('|') {
+        let Some((col_s, pts_s)) = seg.split_once(':') else { continue };
+        let color = u32::from_str_radix(col_s.trim(), 16).unwrap_or(0x111116);
+        let pts: Vec<(f32, f32)> = pts_s
+            .split(';')
+            .filter_map(|pair| {
+                let (xs, ys) = pair.split_once(',')?;
+                Some((xs.parse::<f32>().ok()?, ys.parse::<f32>().ok()?))
+            })
+            .collect();
+        if pts.len() >= 2 {
+            out.push(Stroke { color, width: 2.6, pts });
+        }
+    }
+    out
+}
+
 fn load_notes() -> Vec<NoteData> {
     let Ok(raw) = std::fs::read_to_string(state_path()) else {
         return vec![NoteData::default_note(1, 0.0)];
     };
     let mut out = Vec::new();
     for line in raw.lines() {
-        let parts: Vec<&str> = line.splitn(10, '\t').collect();
+        let parts: Vec<&str> = line.splitn(12, '\t').collect();
         if parts.len() < 10 { continue; }
         let Ok(id) = parts[0].parse::<u32>() else { continue };
         let x = parts[1].parse::<f32>().unwrap_or(DEFAULT_X);
@@ -183,6 +236,8 @@ fn load_notes() -> Vec<NoteData> {
         let frameless = parts[7] == "1";
         let media_path = unesc_text(parts[8]);
         let text = unesc_text(parts[9]);
+        let tint = parts.get(10).and_then(|s| u32::from_str_radix(s.trim().trim_start_matches('#'), 16).ok()).unwrap_or(0);
+        let strokes = parts.get(11).map(|s| decode_strokes(s)).unwrap_or_default();
         out.push(NoteData {
             id,
             at: (x, y),
@@ -194,6 +249,8 @@ fn load_notes() -> Vec<NoteData> {
             media_path,
             text,
             quote_idx: 0,
+            tint,
+            strokes,
         });
     }
     if out.is_empty() {
@@ -207,7 +264,7 @@ fn save_notes(notes: &[NoteWin]) {
     for n in notes {
         let d = &n.data;
         buf.push_str(&format!(
-            "{}\t{:.1}\t{:.1}\t{:.3}\t{:.1}\t{:.2}\t{}\t{}\t{}\t{}\n",
+            "{}\t{:.1}\t{:.1}\t{:.3}\t{:.1}\t{:.2}\t{}\t{}\t{}\t{}\t{:06X}\t{}\n",
             d.id,
             d.at.0,
             d.at.1,
@@ -218,6 +275,8 @@ fn save_notes(notes: &[NoteWin]) {
             u8::from(d.frameless),
             esc_text(&d.media_path),
             esc_text(&d.text),
+            d.tint & 0xFFFFFF,
+            encode_strokes(&d.strokes),
         ));
     }
     let _ = std::fs::write(state_path(), buf);
@@ -441,6 +500,9 @@ impl NoteWin {
             win_size: (BASE_TEXT_W + PAD * 2.0, MIN_H + PAD * 2.0),
             mouse_local: (-1000.0, -1000.0),
             hover: false,
+            drawing: false,
+            pen_color: 0x111116,
+            active_stroke: None,
             drag_mode: DragMode::None,
             moved: false,
             grab_offset: (0.0, 0.0),
@@ -455,13 +517,20 @@ impl NoteWin {
     }
 
     fn compute_base_size(&self, g: &Gfx) -> (f32, f32) {
+        let has_txt = !self.data.text.trim().is_empty();
+        let extra_draw = if self.drawing { 34.0 } else { 0.0 };
         if let Some(m) = &self.media {
+            if !self.data.frameless && has_txt {
+                let lines = wrap_lines(g, &self.data.text, BASE_TEXT_W - 32.0, 13.5);
+                let h = (158.0 + lines.len() as f32 * 20.0 + 18.0 + extra_draw).clamp(210.0, 380.0);
+                return (BASE_TEXT_W, h);
+            }
             let aspect = (m.h as f32 / m.w.max(1) as f32).clamp(0.35, 2.0);
-            let h = (BASE_MEDIA_W * aspect).clamp(90.0, 320.0);
+            let h = (BASE_MEDIA_W * aspect + extra_draw).clamp(90.0, 340.0);
             return (BASE_MEDIA_W, h);
         }
         let lines = wrap_lines(g, &self.data.text, BASE_TEXT_W - 36.0, 14.5);
-        let h = (50.0 + lines.len() as f32 * 22.0 + 18.0).clamp(MIN_H, MAX_H);
+        let h = (50.0 + lines.len() as f32 * 22.0 + 18.0 + extra_draw).clamp(MIN_H + extra_draw, MAX_H + extra_draw);
         (BASE_TEXT_W, h)
     }
 
@@ -845,6 +914,11 @@ impl App {
         let media_frame = n.media.as_ref().map(|m| m.frames[m.idx].bmp.clone());
         let media_dims = n.media.as_ref().map(|m| (m.w, m.h));
         let drag_mode = n.drag_mode;
+        let tint = n.data.tint;
+        let drawing = n.drawing;
+        let pen_color = n.pen_color;
+        let strokes = n.data.strokes.clone();
+        let active_stroke = n.active_stroke.clone();
 
         n.surf.draw(&self.g, |g| {
             g.desktop_ink.set(Some(desk_ink));
@@ -853,77 +927,150 @@ impl App {
                 let plate = R::new(cx - cw * 0.5, cy - ch * 0.5, cw, ch);
                 if !(frameless && has_media) {
                     g.plate(plate, RAD * scale_n, look);
+                    if tint != 0 {
+                        g.fill(plate, RAD * scale_n, rgba(tint, 0.36));
+                    }
                 }
                 g.shifted(plate.x, plate.y, || {
                     let (bw, bh) = base;
                     g.scaled(scale_n, scale_n, || {
-                        let (fg, fg2) = (g.fg(), g.fg2());
+                        // 纸质浅底便利贴上默认用深墨字更清晰，透明玻璃跟随壁纸自适应
+                        let (fg, fg2) = if tint != 0 && !(frameless && has_media) {
+                            (rgba(0x1E1E24, 0.94), rgba(0x3A3A44, 0.72))
+                        } else {
+                            (g.fg(), g.fg2())
+                        };
                         hits.push((R::new(0.0, 0.0, bw, bh), NHit::Drag));
 
+                        let has_txt = !text.trim().is_empty();
                         if let (Some(bmp), Some((mw, mh))) = (media_frame.as_ref(), media_dims) {
-                            let pad_m = if frameless { 0.0 } else { 8.0 };
-                            let avail_w = (bw - pad_m * 2.0).max(20.0);
-                            let avail_h = (bh - pad_m * 2.0).max(20.0);
-                            let k = (avail_w / mw.max(1) as f32).min(avail_h / mh.max(1) as f32);
-                            let (dw, dh) = (mw as f32 * k, mh as f32 * k);
-                            let img_r = R::new((bw - dw) * 0.5, (bh - dh) * 0.5, dw, dh);
-                            if frameless {
-                                g.image(bmp, img_r, 1.0);
+                            if !frameless && has_txt {
+                                // 图加文组合模式：上方圆角图片/GIF，下方文字
+                                let img_box_h = 140.0;
+                                let avail_w = bw - 20.0;
+                                let k = (avail_w / mw.max(1) as f32).min(img_box_h / mh.max(1) as f32);
+                                let (dw, dh) = (mw as f32 * k, mh as f32 * k);
+                                let img_r = R::new((bw - dw) * 0.5, 10.0 + (img_box_h - dh) * 0.5, dw, dh);
+                                g.image_round(bmp, img_r, 12.0);
+                                let lines = wrap_lines(g, &text, bw - 32.0, 13.5);
+                                let mut ly = 158.0;
+                                let bot_lim = bh - if drawing { 42.0 } else { 14.0 };
+                                for line in lines {
+                                    if ly > bot_lim { break; }
+                                    g.text(&line, R::new(16.0, ly, bw - 32.0, 20.0), 13.5, false, Al::L, fg);
+                                    ly += 20.0;
+                                }
                             } else {
-                                g.image_round(bmp, img_r, (RAD - 4.0).max(4.0));
+                                let pad_m = if frameless { 0.0 } else { 8.0 };
+                                let avail_w = (bw - pad_m * 2.0).max(20.0);
+                                let avail_h = (bh - pad_m * 2.0 - if drawing { 34.0 } else { 0.0 }).max(20.0);
+                                let k = (avail_w / mw.max(1) as f32).min(avail_h / mh.max(1) as f32);
+                                let (dw, dh) = (mw as f32 * k, mh as f32 * k);
+                                let img_r = R::new((bw - dw) * 0.5, (bh - if drawing { 34.0 } else { 0.0 } - dh) * 0.5, dw, dh);
+                                if frameless {
+                                    g.image(bmp, img_r, 1.0);
+                                } else {
+                                    g.image_round(bmp, img_r, (RAD - 4.0).max(4.0));
+                                }
                             }
                         } else {
                             // 顶部小标题
                             g.circle(18.0, 20.0, 3.5, g.accent);
-                            g.text("今日小贴", R::new(28.0, 10.0, 96.0, 20.0), 12.0, true, Al::L, fg2);
+                            g.text("今日小贴", R::new(28.0, 10.0, 80.0, 20.0), 12.0, true, Al::L, fg2);
                             // 正文换行显示
                             let lines = wrap_lines(g, &text, bw - 36.0, 14.5);
                             let mut ly = 44.0;
+                            let bot_lim = bh - if drawing { 44.0 } else { 18.0 };
                             for line in lines {
-                                if ly > bh - 20.0 { break; }
+                                if ly > bot_lim { break; }
                                 g.text(&line, R::new(18.0, ly, bw - 36.0, 22.0), 14.5, false, Al::L, fg);
                                 ly += 22.0;
                             }
                         }
 
-                        // 悬停或拖拽操作时显示工具按钮与旋转/缩放手柄
-                        if hover || drag_mode != DragMode::None {
-                            let btn_bg = rgba(0x000000, if g.lit() { 0.36 } else { 0.14 });
+                        // 绘制手写笔迹（随便利贴一起旋转、缩放、移动）
+                        for st in strokes.iter().chain(active_stroke.iter()) {
+                            if st.pts.len() >= 2 {
+                                g.poly(&st.pts, rgba(st.color, 0.94), st.width);
+                            }
+                        }
+
+                        // 手写模式底部工具条
+                        if drawing {
+                            let ty = bh - 30.0;
+                            g.fill(R::new(8.0, ty - 2.0, bw - 16.0, 26.0), 13.0, rgba(0x111116, 0.72));
+                            let pens: [u32; 5] = [0x111116, 0xFFFFFF, 0xFF3B30, 0x0A84FF, 0xFF9500];
+                            for (pi, &pc) in pens.iter().enumerate() {
+                                let px = 16.0 + pi as f32 * 20.0;
+                                let pr = R::new(px, ty + 4.0, 14.0, 14.0);
+                                g.circle(px + 7.0, ty + 11.0, 6.2, rgba(pc, 1.0));
+                                if pc == pen_color {
+                                    g.stroke(pr.inset(-1.5), 8.5, g.accent, 1.6);
+                                }
+                                hits.push((pr.inset(-2.0), NHit::PenColor(pc)));
+                            }
+                            let undo_r = R::new(bw - 122.0, ty + 1.0, 34.0, 20.0);
+                            g.text("撤销", undo_r, 10.5, false, Al::C, rgba(0xFFFFFF, 0.92));
+                            hits.push((undo_r, NHit::UndoStroke));
+                            let clr_r = R::new(bw - 86.0, ty + 1.0, 34.0, 20.0);
+                            g.text("清空", clr_r, 10.5, false, Al::C, rgba(0xFFFFFF, 0.92));
+                            hits.push((clr_r, NHit::ClearStrokes));
+                            let ok_r = R::new(bw - 50.0, ty + 1.0, 36.0, 20.0);
+                            g.fill(ok_r, 10.0, g.accent);
+                            g.text("完成", ok_r, 10.5, true, Al::C, rgba(0xFFFFFF, 1.0));
+                            hits.push((ok_r, NHit::DrawToggle));
+                        }
+
+                        // 悬停或手写/拖拽时显示工具按钮与旋转/缩放手柄
+                        if hover || drawing || drag_mode != DragMode::None {
+                            let btn_bg = rgba(0x000000, if tint != 0 { 0.14 } else if g.lit() { 0.36 } else { 0.16 });
                             let btn_fg = fg;
                             let over = |r: R| r.has(mx, my);
-                            let bar_y = if has_media { 8.0 } else { 9.0 };
-                            let mut bx = bw - 28.0;
+                            let bar_y = if has_media && frameless { 8.0 } else { 9.0 };
+                            let mut bx = bw - 26.0;
 
-                            let close_r = R::new(bx, bar_y, 20.0, 20.0);
-                            g.fill(close_r, 10.0, if over(close_r) { rgba(0xFF453A, 0.88) } else { btn_bg });
-                            g.glyph(0xE711, close_r, 8.5, if over(close_r) { rgba(0xFFFFFF, 1.0) } else { btn_fg });
+                            let close_r = R::new(bx, bar_y, 19.0, 19.0);
+                            g.fill(close_r, 9.5, if over(close_r) { rgba(0xFF453A, 0.88) } else { btn_bg });
+                            g.glyph(0xE711, close_r, 8.0, if over(close_r) { rgba(0xFFFFFF, 1.0) } else { btn_fg });
                             hits.push((close_r, NHit::Close));
-                            bx -= 23.0;
+                            bx -= 22.0;
 
-                            let pin_r = R::new(bx, bar_y, 20.0, 20.0);
-                            g.fill(pin_r, 10.0, if is_top { C { a: 0.36, ..g.accent } } else { btn_bg });
-                            g.glyph(if is_top { 0xE77A } else { 0xE718 }, pin_r, 9.5, if is_top { g.accent } else { btn_fg });
+                            let pin_r = R::new(bx, bar_y, 19.0, 19.0);
+                            g.fill(pin_r, 9.5, if is_top { C { a: 0.36, ..g.accent } } else { btn_bg });
+                            g.glyph(if is_top { 0xE77A } else { 0xE718 }, pin_r, 9.0, if is_top { g.accent } else { btn_fg });
                             hits.push((pin_r, NHit::PinTop));
-                            bx -= 23.0;
+                            bx -= 22.0;
 
-                            let img_r = R::new(bx, bar_y, 20.0, 20.0);
-                            g.fill(img_r, 10.0, if over(img_r) { g.hover() } else { btn_bg });
-                            g.glyph(0xE91B, img_r, 9.5, btn_fg);
+                            let img_r = R::new(bx, bar_y, 19.0, 19.0);
+                            g.fill(img_r, 9.5, if over(img_r) { g.hover() } else { btn_bg });
+                            g.glyph(0xE91B, img_r, 9.0, btn_fg);
                             hits.push((img_r, NHit::PickMedia));
-                            bx -= 23.0;
+                            bx -= 22.0;
+
+                            let dr_r = R::new(bx, bar_y, 19.0, 19.0);
+                            g.fill(dr_r, 9.5, if drawing { g.accent } else if over(dr_r) { g.hover() } else { btn_bg });
+                            g.glyph(0xED63, dr_r, 9.0, if drawing { rgba(0xFFFFFF, 1.0) } else { btn_fg });
+                            hits.push((dr_r, NHit::DrawToggle));
+                            bx -= 22.0;
+
+                            let ed_r = R::new(bx, bar_y, 19.0, 19.0);
+                            g.fill(ed_r, 9.5, if over(ed_r) { g.hover() } else { btn_bg });
+                            g.glyph(0xE70F, ed_r, 9.0, btn_fg);
+                            hits.push((ed_r, NHit::Edit));
+                            bx -= 22.0;
 
                             if !has_media {
-                                let q_r = R::new(bx, bar_y, 20.0, 20.0);
-                                g.fill(q_r, 10.0, if over(q_r) { g.hover() } else { btn_bg });
-                                g.glyph(0xE72C, q_r, 9.5, btn_fg);
+                                let q_r = R::new(bx, bar_y, 19.0, 19.0);
+                                g.fill(q_r, 9.5, if over(q_r) { g.hover() } else { btn_bg });
+                                g.glyph(0xE72C, q_r, 9.0, btn_fg);
                                 hits.push((q_r, NHit::NextQuote));
-                                bx -= 23.0;
-
-                                let ed_r = R::new(bx, bar_y, 20.0, 20.0);
-                                g.fill(ed_r, 10.0, if over(ed_r) { g.hover() } else { btn_bg });
-                                g.glyph(0xE70F, ed_r, 9.5, btn_fg);
-                                hits.push((ed_r, NHit::Edit));
+                                bx -= 22.0;
                             }
+
+                            let add_r = R::new(bx, bar_y, 19.0, 19.0);
+                            g.fill(add_r, 9.5, if over(add_r) { g.accent } else { btn_bg });
+                            g.glyph(0xE710, add_r, 9.0, if over(add_r) { rgba(0xFFFFFF, 1.0) } else { btn_fg });
+                            hits.push((add_r, NHit::NewNote));
 
                             // 顶部居中旋转手柄
                             let rot_r = R::new(bw * 0.5 - 10.0, -22.0, 20.0, 20.0);
@@ -955,8 +1102,10 @@ impl App {
         if let Some((id, txt)) = PENDING_EDIT.lock().unwrap().take() {
             if let Some(idx) = self.notes.iter().position(|n| n.data.id == id) {
                 self.notes[idx].data.text = txt;
-                self.notes[idx].data.media_path.clear();
-                self.notes[idx].media = None;
+                // 图加文模式：编辑文字时保留已有图片/GIF，同时自动关闭无边框以显示文字
+                if !self.notes[idx].data.text.trim().is_empty() && self.notes[idx].media.is_some() {
+                    self.notes[idx].data.frameless = false;
+                }
                 self.notes[idx].dirty = true;
                 save_notes(&self.notes);
                 self.note_draw_one(idx);
@@ -967,8 +1116,10 @@ impl App {
                 let low = path.to_lowercase();
                 if let Some(m) = load_media(&self.g, &path) {
                     self.notes[idx].data.media_path = path;
-                    if low.ends_with(".gif") || low.ends_with(".png") {
+                    if self.notes[idx].data.text.trim().is_empty() && (low.ends_with(".gif") || low.ends_with(".png")) {
                         self.notes[idx].data.frameless = true;
+                    } else {
+                        self.notes[idx].data.frameless = false;
                     }
                     self.notes[idx].media = Some(m);
                     self.notes[idx].dirty = true;
@@ -1077,6 +1228,33 @@ impl App {
                         self.cfg.save();
                     }
                     save_notes(&self.notes);
+                }
+                true
+            }
+            Act::NoteTint(id, rgb) => {
+                if let Some(idx) = self.notes.iter().position(|n| n.data.id == *id) {
+                    self.notes[idx].data.tint = *rgb;
+                    self.notes[idx].dirty = true;
+                    save_notes(&self.notes);
+                    self.note_draw_one(idx);
+                }
+                true
+            }
+            Act::NoteDraw(id) => {
+                if let Some(idx) = self.notes.iter().position(|n| n.data.id == *id) {
+                    self.notes[idx].drawing = !self.notes[idx].drawing;
+                    self.notes[idx].dirty = true;
+                    self.note_draw_one(idx);
+                }
+                true
+            }
+            Act::NoteClearStrokes(id) => {
+                if let Some(idx) = self.notes.iter().position(|n| n.data.id == *id) {
+                    self.notes[idx].data.strokes.clear();
+                    self.notes[idx].active_stroke = None;
+                    self.notes[idx].dirty = true;
+                    save_notes(&self.notes);
+                    self.note_draw_one(idx);
                 }
                 true
             }
@@ -1199,6 +1377,16 @@ impl App {
                         self.note_draw_one(idx);
                         return true;
                     }
+                    DragMode::Draw => {
+                        if let Some(st) = &mut self.notes[idx].active_stroke {
+                            if st.pts.last().is_none_or(|&(px, py)| (bx - px).hypot(by - py) >= 2.0) {
+                                st.pts.push((bx, by));
+                                self.notes[idx].moved = true;
+                                self.note_draw_one(idx);
+                            }
+                        }
+                        return true;
+                    }
                     DragMode::None => {}
                 }
                 let prev_hover = self.notes[idx].hover;
@@ -1241,11 +1429,19 @@ impl App {
                             unsafe { SetCapture(self.notes[idx].surf.hwnd); }
                         }
                         Some(NHit::Drag) | None => {
-                            let (cx, cy) = self.notes[idx].data.at;
-                            self.notes[idx].grab_offset = (sx - cx, sy - cy);
-                            self.notes[idx].drag_mode = DragMode::Move;
-                            self.notes[idx].moved = false;
-                            unsafe { SetCapture(self.notes[idx].surf.hwnd); }
+                            if self.notes[idx].drawing {
+                                let pc = self.notes[idx].pen_color;
+                                self.notes[idx].active_stroke = Some(Stroke { color: pc, width: 2.6, pts: vec![(bx, by)] });
+                                self.notes[idx].drag_mode = DragMode::Draw;
+                                self.notes[idx].moved = false;
+                                unsafe { SetCapture(self.notes[idx].surf.hwnd); }
+                            } else {
+                                let (cx, cy) = self.notes[idx].data.at;
+                                self.notes[idx].grab_offset = (sx - cx, sy - cy);
+                                self.notes[idx].drag_mode = DragMode::Move;
+                                self.notes[idx].moved = false;
+                                unsafe { SetCapture(self.notes[idx].surf.hwnd); }
+                            }
                         }
                         _ => {}
                     }
@@ -1266,6 +1462,17 @@ impl App {
                 let moved = self.notes[idx].moved;
                 self.notes[idx].drag_mode = DragMode::None;
                 self.notes[idx].moved = false;
+                if mode == DragMode::Draw {
+                    unsafe { let _ = ReleaseCapture(); }
+                    if let Some(st) = self.notes[idx].active_stroke.take() {
+                        if st.pts.len() >= 2 {
+                            self.notes[idx].data.strokes.push(st);
+                            save_notes(&self.notes);
+                        }
+                    }
+                    self.note_draw_one(idx);
+                    return true;
+                }
                 if mode != DragMode::None {
                     unsafe { let _ = ReleaseCapture(); }
                     if moved {
@@ -1278,6 +1485,18 @@ impl App {
                 let id = self.notes[idx].data.id;
                 if b == 0 {
                     match hit {
+                        Some(NHit::NewNote) => self.note_new(),
+                        Some(NHit::DrawToggle) => { let _ = self.note_action(&Act::NoteDraw(id)); }
+                        Some(NHit::PenColor(c)) => {
+                            self.notes[idx].pen_color = c;
+                            self.note_draw_one(idx);
+                        }
+                        Some(NHit::UndoStroke) => {
+                            self.notes[idx].data.strokes.pop();
+                            save_notes(&self.notes);
+                            self.note_draw_one(idx);
+                        }
+                        Some(NHit::ClearStrokes) => { let _ = self.note_action(&Act::NoteClearStrokes(id)); }
                         Some(NHit::Edit) => open_editor(self.ctl, id, self.notes[idx].data.text.clone()),
                         Some(NHit::PickMedia) => pick_media_file(self.ctl, id),
                         Some(NHit::NextQuote) => { let _ = self.note_action(&Act::NoteQuote(id)); }
@@ -1305,17 +1524,31 @@ impl App {
                     let has_m = self.notes[idx].media.is_some();
                     let frameless = self.notes[idx].data.frameless;
                     let is_top = self.notes[idx].data.top;
+                    let tint = self.notes[idx].data.tint;
+                    let drawing = self.notes[idx].drawing;
+                    let has_strokes = !self.notes[idx].data.strokes.is_empty();
                     let mut m = vec![
                         mi("新建便利贴", Act::NoteNew),
-                        mi("编辑文字内容...", Act::NoteEdit(id)),
+                        mi("编辑文字内容（支持图加文）...", Act::NoteEdit(id)),
                         mi("换一句鼓励语", Act::NoteQuote(id)),
-                        mi("选择图片 / GIF 贴纸...", Act::NotePickMedia(id)),
+                        mi("插入 / 更换图片或 GIF...", Act::NotePickMedia(id)),
+                        mi(if drawing { "退出手写模式" } else { "开启手写 / 涂鸦模式" }, Act::NoteDraw(id)).check(drawing),
                     ];
+                    if has_strokes {
+                        m.push(mi("清空手写笔迹", Act::NoteClearStrokes(id)));
+                    }
                     if has_m {
-                        m.push(mi("切回纯文字便利贴", Act::NoteClearMedia(id)));
+                        m.push(mi("移除图片 / GIF", Act::NoteClearMedia(id)));
                         m.push(mi("无边框贴纸模式", Act::NoteFrameless(id)).check(frameless));
                     }
                     m.extend([
+                        sep(),
+                        mi("底色：透明液态玻璃", Act::NoteTint(id, 0)).check(tint == 0),
+                        mi("底色：暖黄便利贴", Act::NoteTint(id, 0xFFF2A6)).check(tint == 0xFFF2A6),
+                        mi("底色：樱花粉", Act::NoteTint(id, 0xFFD6E7)).check(tint == 0xFFD6E7),
+                        mi("底色：薄荷绿", Act::NoteTint(id, 0xC8F7DC)).check(tint == 0xC8F7DC),
+                        mi("底色：晴空蓝", Act::NoteTint(id, 0xCBE8FF)).check(tint == 0xCBE8FF),
+                        mi("底色：淡紫色", Act::NoteTint(id, 0xE5D4FF)).check(tint == 0xE5D4FF),
                         sep(),
                         mi("重置旋转 (0°)", Act::NoteResetRot(id)),
                         mi("重置大小 (100%)", Act::NoteResetScale(id)),
