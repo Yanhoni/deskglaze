@@ -126,13 +126,13 @@ impl NoteData {
             at: (DEFAULT_X + offset, DEFAULT_Y + offset),
             scale: 1.0,
             rot: 0.0,
-            alpha: 0.34,
+            alpha: -1.0,
             top: false,
             frameless: false,
             media_path: String::new(),
             text: QUOTES[0].to_string(),
             quote_idx: 0,
-            tint: 0xFFF2A6,
+            tint: 0,
             strokes: vec![],
         }
     }
@@ -231,7 +231,12 @@ fn load_notes() -> Vec<NoteData> {
         let y = parts[2].parse::<f32>().unwrap_or(DEFAULT_Y);
         let scale = parts[3].parse::<f32>().unwrap_or(1.0).clamp(0.45, 2.4);
         let rot = parts[4].parse::<f32>().unwrap_or(0.0).clamp(-180.0, 180.0);
-        let alpha = parts[5].parse::<f32>().unwrap_or(0.34).clamp(0.15, 0.95);
+        let raw_alpha = parts[5].parse::<f32>().unwrap_or(-1.0);
+        let alpha = if raw_alpha < 0.0 || (raw_alpha - 0.34).abs() < 0.005 {
+            -1.0
+        } else {
+            raw_alpha.clamp(0.05, 0.95)
+        };
         let top = parts[6] == "1";
         let frameless = parts[7] == "1";
         let media_path = unesc_text(parts[8]);
@@ -888,10 +893,16 @@ impl App {
         let (pw, ph) = ((ww * s).ceil() as i32, (wh * s).ceil() as i32);
         let (px, py) = (cx_px - pw / 2, cy_px - ph / 2);
 
-        let look = (self.cfg.style, self.notes[idx].data.alpha);
+        let eff_alpha = if self.notes[idx].data.alpha < 0.0 {
+            self.cfg.shelf_alpha
+        } else {
+            self.notes[idx].data.alpha
+        };
+        let look = (self.cfg.style, eff_alpha);
         let blur = self.cfg.blur;
         let frameless = self.notes[idx].data.frameless;
-        let desk_ink = self.desktop_ink(self.notes[idx].data.alpha, self.notes[idx].surf.live_lum());
+        let desk_ink = self.desktop_ink(eff_alpha, self.notes[idx].surf.live_lum());
+        let ink_auto = self.cfg.shelf_ink_auto;
         let hover = self.notes[idx].hover;
         let is_top = self.notes[idx].data.top;
         let has_media = self.notes[idx].media.is_some();
@@ -926,16 +937,16 @@ impl App {
             g.rotated(cx, cy, rot, || {
                 let plate = R::new(cx - cw * 0.5, cy - ch * 0.5, cw, ch);
                 if !(frameless && has_media) {
-                    g.plate(plate, RAD * scale_n, look);
                     if tint != 0 {
-                        g.fill(plate, RAD * scale_n, rgba(tint, 0.36));
+                        g.fill(plate, RAD * scale_n, rgba(tint, 0.20));
                     }
+                    g.plate(plate, RAD * scale_n, look);
                 }
                 g.shifted(plate.x, plate.y, || {
                     let (bw, bh) = base;
                     g.scaled(scale_n, scale_n, || {
-                        // 纸质浅底便利贴上默认用深墨字更清晰，透明玻璃跟随壁纸自适应
-                        let (fg, fg2) = if tint != 0 && !(frameless && has_media) {
+                        // 有纸质底色且文字为自动时默认用深墨字；手动选色或跟随液态玻璃时同步全局字体色
+                        let (fg, fg2) = if tint != 0 && ink_auto && !(frameless && has_media) {
                             (rgba(0x1E1E24, 0.94), rgba(0x3A3A44, 0.72))
                         } else {
                             (g.fg(), g.fg2())
@@ -1253,6 +1264,15 @@ impl App {
                 }
                 true
             }
+            Act::NoteResetAlpha(id) => {
+                if let Some(idx) = self.notes.iter().position(|n| n.data.id == *id) {
+                    self.notes[idx].data.alpha = -1.0;
+                    self.notes[idx].dirty = true;
+                    save_notes(&self.notes);
+                    self.note_draw_one(idx);
+                }
+                true
+            }
             Act::NoteDraw(id) => {
                 if let Some(idx) = self.notes.iter().position(|n| n.data.id == *id) {
                     self.notes[idx].drawing = !self.notes[idx].drawing;
@@ -1309,7 +1329,12 @@ impl App {
             if r.abs() < 2.5 { r = 0.0; }
             self.notes[idx].data.rot = r;
         } else if ctrl {
-            self.notes[idx].data.alpha = (self.notes[idx].data.alpha + step * 0.05).clamp(0.15, 0.95);
+            let base_a = if self.notes[idx].data.alpha < 0.0 {
+                self.cfg.shelf_alpha
+            } else {
+                self.notes[idx].data.alpha
+            };
+            self.notes[idx].data.alpha = (base_a + step * 0.05).clamp(0.05, 0.95);
         } else {
             self.notes[idx].data.scale = (self.notes[idx].data.scale + step * 0.08).clamp(0.45, 2.4);
         }
@@ -1538,6 +1563,7 @@ impl App {
                     let frameless = self.notes[idx].data.frameless;
                     let is_top = self.notes[idx].data.top;
                     let tint = self.notes[idx].data.tint;
+                    let follow_alpha = self.notes[idx].data.alpha < 0.0;
                     let drawing = self.notes[idx].drawing;
                     let has_strokes = !self.notes[idx].data.strokes.is_empty();
                     let mut m = vec![
@@ -1556,12 +1582,13 @@ impl App {
                     }
                     m.extend([
                         sep(),
-                        mi("底色：透明液态玻璃", Act::NoteTint(id, 0)).check(tint == 0),
+                        mi("底色：跟随全局液态玻璃", Act::NoteTint(id, 0)).check(tint == 0),
                         mi("底色：暖黄便利贴", Act::NoteTint(id, 0xFFF2A6)).check(tint == 0xFFF2A6),
                         mi("底色：樱花粉", Act::NoteTint(id, 0xFFD6E7)).check(tint == 0xFFD6E7),
                         mi("底色：薄荷绿", Act::NoteTint(id, 0xC8F7DC)).check(tint == 0xC8F7DC),
                         mi("底色：晴空蓝", Act::NoteTint(id, 0xCBE8FF)).check(tint == 0xCBE8FF),
                         mi("底色：淡紫色", Act::NoteTint(id, 0xE5D4FF)).check(tint == 0xE5D4FF),
+                        mi("透明度：跟随全局", Act::NoteResetAlpha(id)).check(follow_alpha),
                         sep(),
                         mi("重置旋转 (0°)", Act::NoteResetRot(id)),
                         mi("重置大小 (100%)", Act::NoteResetScale(id)),

@@ -1300,6 +1300,7 @@ impl App {
             self.save_cfg();
             self.shelf_redraw();
             self.folder_draw_all();
+            self.note_draw_all();
         }
     }
 

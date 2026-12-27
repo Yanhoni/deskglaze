@@ -62,7 +62,7 @@ pub enum Act {
     /// 设置窗口：0 关闭 1 最小化 2 最大化；拖边调大小（1 左 2 右 4 上 8 下）；小节；搜索结果
     Win(u8), WinMove, WinSize(u8), Sec(usize), Jump(usize), FindClear, /** 在线更新：0 检查 1 下载 2 安装 */ Update(u8), /** 反馈问题，见 feedback.rs */ Bug(u8),
     /// 打开设置的某一页；控制中心模块开关、排序、恢复；应用面板样式；倒计时等灵动岛操作
-    Goto(usize), Ctl(u8), CtlMove(u8, i32), CtlReset, Monitor, OpenTray, KillProc(String), SetNum(&'static str, f32), ShelfRemove(String, String), ShelfMove(String, String, String), ShelfAlign(u8, String), ShelfAutoClassify(bool), NoteNew, NoteEdit(u32), NoteQuote(u32), NotePickMedia(u32), NoteClearMedia(u32), NoteFrameless(u32), NoteResetRot(u32), NoteResetScale(u32), NoteTop(u32, bool), NoteDelete(u32), NoteTint(u32, u32), NoteDraw(u32), NoteClearStrokes(u32), FolderNew, FolderMount, FolderSetRoot, FolderRename(u32), FolderColor(u32, u32), FolderRemove(u32), FolderFold(u32), FolderRefresh(u32), FolderNewSub(u32), FolderRelink(u32), FolderTrash(u32, String), ShelfGroupNew, VaultOpen, VaultAdd, ToggleMusicWin, MusicTop(bool), MusicAlpha(f32), MusicClose, MusicPlayer, /** 方案：(第几个, 是否保存) */ Slot(u8, bool), AppsView(u8), AppsViews, AppsSort(u8), AppsSortMenu, Layout(usize), IconDir, IconReset, Isle(crate::island::Do),
+    Goto(usize), Ctl(u8), CtlMove(u8, i32), CtlReset, Monitor, OpenTray, KillProc(String), SetNum(&'static str, f32), ShelfRemove(String, String), ShelfMove(String, String, String), ShelfAlign(u8, String), ShelfAutoClassify(bool), NoteNew, NoteEdit(u32), NoteQuote(u32), NotePickMedia(u32), NoteClearMedia(u32), NoteFrameless(u32), NoteResetRot(u32), NoteResetScale(u32), NoteTop(u32, bool), NoteDelete(u32), NoteTint(u32, u32), NoteResetAlpha(u32), NoteDraw(u32), NoteClearStrokes(u32), FolderNew, FolderMount, FolderSetRoot, FolderRename(u32), FolderColor(u32, u32), FolderRemove(u32), FolderFold(u32), FolderRefresh(u32), FolderNewSub(u32), FolderRelink(u32), FolderTrash(u32, String), ShelfGroupNew, VaultOpen, VaultAdd, ToggleMusicWin, MusicTop(bool), MusicAlpha(f32), MusicClose, MusicPlayer, /** 方案：(第几个, 是否保存) */ Slot(u8, bool), AppsView(u8), AppsViews, AppsSort(u8), AppsSortMenu, Layout(usize), IconDir, IconReset, Isle(crate::island::Do),
     /** 面板里的动作 */ Ui(String), /** 开关、分段：(动作, 新的值) */ UiSet(String, String), /** 滑块 */ UiSlide(String), /** 画布：(动作, 位置, 倍数) */ UiAt(String, R, f32), /** 点了插件的提醒 */ PlugOpen(String), /** 插件前移 / 后移 */ PlugShift(String, i32), /** 按住拖动，给插件排序 */ PlugGrip(String), /** 允许 / 不许上灵动岛 */ IsleAllow(String), /** 这个应用的播放 / 进度不上灵动岛，再点一次恢复：(是进度, 应用, 显示名) */ IsleHush(bool, String, String), /** 岛上的活动前移 / 后移 */ IsleShift(String, i32), PlugPage(String), PlugSet(String, String), PlugSlide(String), PlugFocus(String), PlugReset, StoreGet(String), StoreList, /** 商店里选分类 */ StoreTab(String), /** 插件页只看哪一类 */ PlugKind(String), StoreClear, PlugDrop(String),
     /** 某块屏上的顶栏（假）/ Dock（真） */ Screen(String, bool), /** 托盘、灵动岛、通知放在哪块屏 */ Home(String),
 }
@@ -1944,7 +1944,7 @@ impl App {
                     self.each(|a| { a.draw_bar(); a.layout_dock(); a.draw_pop(); });
                 }
                 if *k == "shelf_icon" {
-                    self.home(|a| a.shelf_sync());
+                    self.home(|a| { a.shelf_sync(); a.folder_draw_all(); });
                 } else if matches!(*k, "shelf_alpha" | "alpha" | "blur" | "edge" | "shadow" | "shadow_dist" | "shadow_angle" | "lens_power") {
                     self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.note_draw_all(); a.folder_draw_all(); a.music_draw(); });
                 }
@@ -2348,7 +2348,7 @@ impl App {
                 self.home(|a| a.shelf_auto_classify(rebuild));
                 return;
             }
-            Act::NoteNew | Act::NoteEdit(_) | Act::NoteQuote(_) | Act::NotePickMedia(_) | Act::NoteClearMedia(_) | Act::NoteFrameless(_) | Act::NoteResetRot(_) | Act::NoteResetScale(_) | Act::NoteTop(_, _) | Act::NoteDelete(_) | Act::NoteTint(_, _) | Act::NoteDraw(_) | Act::NoteClearStrokes(_) => {
+            Act::NoteNew | Act::NoteEdit(_) | Act::NoteQuote(_) | Act::NotePickMedia(_) | Act::NoteClearMedia(_) | Act::NoteFrameless(_) | Act::NoteResetRot(_) | Act::NoteResetScale(_) | Act::NoteTop(_, _) | Act::NoteDelete(_) | Act::NoteTint(_, _) | Act::NoteResetAlpha(_) | Act::NoteDraw(_) | Act::NoteClearStrokes(_) => {
                 let act_c = a.clone();
                 if matches!(self.pop, Some(Popup { kind: Kind::Menu(_), .. })) { self.close_pop(); }
                 self.home(|app| { app.note_action(&act_c); });

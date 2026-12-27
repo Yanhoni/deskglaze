@@ -1016,6 +1016,8 @@ impl App {
             self.cfg.save();
             self.shelf_redraw();
             self.layer_redraw();
+            self.folder_draw_all();
+            self.note_draw_all();
             self.draw_prefs();
             return true;
         }
@@ -1366,6 +1368,8 @@ impl App {
                             self.cfg.save();
                             self.shelf_redraw();
                             self.layer_redraw();
+                            self.folder_draw_all();
+                            self.note_draw_all();
                             self.draw_prefs();
                         }
                         Some(HitKind::PlusAlpha) => {
@@ -1374,6 +1378,8 @@ impl App {
                             self.cfg.save();
                             self.shelf_redraw();
                             self.layer_redraw();
+                            self.folder_draw_all();
+                            self.note_draw_all();
                             self.draw_prefs();
                         }
                         Some(HitKind::ToggleFold) => {
