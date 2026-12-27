@@ -519,6 +519,102 @@ impl App {
         self.shelf_draw();
     }
 
+    /// 同列展开/折叠时，统一避让下方的分组卡片、文件夹传送框与未置顶便利贴，防止重叠
+    pub(crate) fn desktop_reflow_column(
+        &mut self,
+        ax: f32,
+        ay: f32,
+        aw: f32,
+        old_h: f32,
+        new_h: f32,
+        skip_shelf: Option<usize>,
+        skip_folder: Option<usize>,
+    ) {
+        let delta = new_h - old_h;
+        if delta.abs() <= 1.0 { return; }
+        let m = metrics(self.cfg.shelf_icon);
+
+        enum ReflowKind { Shelf(usize), Folder(usize), Note(usize) }
+        // (kind, left, top, width, height)
+        let mut below: Vec<(ReflowKind, f32, f32, f32, f32)> = Vec::new();
+        let overlaps_x = |x: f32, w: f32| x < ax + aw - 12.0 && x + w > ax + 12.0;
+
+        for (i, c) in self.shelves.iter().enumerate() {
+            if skip_shelf == Some(i) { continue; }
+            let ch = self.cfg.groups.iter().find(|gg| gg.name == c.name)
+                .map(|gg| card_height(gg.items.len(), gg.fold, m).0)
+                .unwrap_or(HEAD_H);
+            if overlaps_x(c.at.0, m.card_w) && c.at.1 > ay + 4.0 {
+                below.push((ReflowKind::Shelf(i), c.at.0, c.at.1, m.card_w, ch));
+            }
+        }
+        for (i, f) in self.folders.iter().enumerate() {
+            if skip_folder == Some(i) { continue; }
+            let (fw, fh) = f.size;
+            if overlaps_x(f.at.0, fw) && f.at.1 > ay + 4.0 {
+                below.push((ReflowKind::Folder(i), f.at.0, f.at.1, fw, fh));
+            }
+        }
+        for (i, n) in self.notes.iter().enumerate() {
+            if n.data.top { continue; }
+            let (cw, ch) = (n.base_size.0 * n.data.scale, n.base_size.1 * n.data.scale);
+            let nx = n.data.at.0 - cw * 0.5;
+            let ny = n.data.at.1 - ch * 0.5;
+            if overlaps_x(nx, cw) && ny > ay + 4.0 {
+                below.push((ReflowKind::Note(i), nx, ny, cw, ch));
+            }
+        }
+
+        if below.is_empty() { return; }
+        below.sort_by(|a, b| a.2.total_cmp(&b.2));
+
+        let gap = 12.0;
+        let (mut moved_shelf, mut moved_folder, mut moved_note) = (false, false, false);
+        if delta > 0.0 {
+            let mut cursor = ay + new_h + gap;
+            for (kind, x, cur_y, w, h) in below {
+                let ny = cur_y.max(cursor);
+                let clamped = clamp_to_displays(self.screen, self.scale, x, ny, w, h);
+                cursor = clamped.1 + h + gap;
+                if (clamped.1 - cur_y).abs() > 0.1 {
+                    match kind {
+                        ReflowKind::Shelf(i) => { self.shelves[i].at.1 = clamped.1; moved_shelf = true; }
+                        ReflowKind::Folder(i) => { self.folders[i].at.1 = clamped.1; moved_folder = true; }
+                        ReflowKind::Note(i) => { self.notes[i].data.at.1 = clamped.1 + h * 0.5; moved_note = true; }
+                    }
+                }
+            }
+        } else {
+            let mut min_y = ay + new_h + gap;
+            for (kind, x, cur_y, w, h) in below {
+                let ny = (cur_y + delta).max(min_y);
+                let clamped = clamp_to_displays(self.screen, self.scale, x, ny, w, h);
+                min_y = clamped.1 + h + gap;
+                if (clamped.1 - cur_y).abs() > 0.1 {
+                    match kind {
+                        ReflowKind::Shelf(i) => { self.shelves[i].at.1 = clamped.1; moved_shelf = true; }
+                        ReflowKind::Folder(i) => { self.folders[i].at.1 = clamped.1; moved_folder = true; }
+                        ReflowKind::Note(i) => { self.notes[i].data.at.1 = clamped.1 + h * 0.5; moved_note = true; }
+                    }
+                }
+            }
+        }
+
+        if moved_shelf {
+            save_positions(&self.shelves);
+            for c in &mut self.shelves { c.dirty = true; }
+            self.shelf_draw();
+        }
+        if moved_folder {
+            self.save_folders_now();
+            self.folder_draw_all();
+        }
+        if moved_note {
+            self.save_notes_now();
+            self.note_draw_all();
+        }
+    }
+
     /// 标记所有卡片需要重绘并立即绘制（透明度、主题、模糊强度变更时调用）
     pub fn shelf_redraw(&mut self) {
         if self.away() { return; }
@@ -1389,41 +1485,10 @@ impl App {
                                 })
                             });
                             if self.cfg.group_toggle_fold(&gname) {
-                                // 展开/折叠时自动避让同列下方的卡片，防止展开后叠在下面卡片上
+                                // 展开/折叠时统一避让同列下方的分组卡片、文件夹传送框与便利贴，防止重叠
                                 if let (Some(((ax, ay), old_h)), Some(g)) = (old_info, self.cfg.groups.iter().find(|g| g.name == gname)) {
                                     let new_h = card_height(g.items.len(), g.fold, m).0;
-                                    let delta = new_h - old_h;
-                                    if delta.abs() > 1.0 {
-                                        let mut below: Vec<(usize, f32, f32)> = self.shelves.iter().enumerate().filter_map(|(i, c)| {
-                                            if i == k { return None; }
-                                            if (c.at.0 - ax).abs() < m.card_w * 0.85 && c.at.1 > ay + 4.0 {
-                                                let ch = self.cfg.groups.iter().find(|gg| gg.name == c.name)
-                                                    .map(|gg| card_height(gg.items.len(), gg.fold, m).0)
-                                                    .unwrap_or(HEAD_H);
-                                                Some((i, c.at.1, ch))
-                                            } else { None }
-                                        }).collect();
-                                        below.sort_by(|a, b| a.1.total_cmp(&b.1));
-                                        let gap = 12.0;
-                                        if delta > 0.0 {
-                                            let mut cursor = ay + new_h + gap;
-                                            for (idx, cur_y, ch) in below {
-                                                let ny = cur_y.max(cursor);
-                                                let clamped = clamp_to_displays(self.screen, self.scale, self.shelves[idx].at.0, ny, m.card_w, ch);
-                                                self.shelves[idx].at.1 = clamped.1;
-                                                cursor = clamped.1 + ch + gap;
-                                            }
-                                        } else {
-                                            let mut min_y = ay + new_h + gap;
-                                            for (idx, cur_y, ch) in below {
-                                                let ny = (cur_y + delta).max(min_y);
-                                                let clamped = clamp_to_displays(self.screen, self.scale, self.shelves[idx].at.0, ny, m.card_w, ch);
-                                                self.shelves[idx].at.1 = clamped.1;
-                                                min_y = clamped.1 + ch + gap;
-                                            }
-                                        }
-                                        save_positions(&self.shelves);
-                                    }
+                                    self.desktop_reflow_column(ax, ay, m.card_w, old_h, new_h, Some(k), None);
                                 }
                                 self.cfg.save();
                                 self.shelf_sync();

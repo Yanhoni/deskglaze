@@ -867,6 +867,10 @@ impl App {
         }
     }
 
+    pub(crate) fn save_notes_now(&self) {
+        save_notes(&self.notes);
+    }
+
     pub fn note_draw_all(&mut self) {
         if self.away() || !self.cfg.desk_note { return; }
         for i in 0..self.notes.len() {

@@ -26,7 +26,11 @@
 
 ---
 
-https://github.com/user-attachments/assets/f132726a-ed70-4f90-89b3-f9efb504036b
+### 🎬 增强版实机演示视频
+
+[![点击观看 DeskGlaze 自定义增强版演示视频](assets/demo_cover.jpg)](https://github.com/Yanhoni/deskglaze/releases/download/v0.2.3-custom/demo.mp4)
+
+> 📺 点击上方封面或直接下载/播放演示视频：[`demo.mp4`](https://github.com/Yanhoni/deskglaze/releases/download/v0.2.3-custom/demo.mp4)
 
 ## 💎 亮点
 

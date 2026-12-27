@@ -871,9 +871,24 @@ impl App {
         self.folder_sync();
     }
 
-    fn save_folders_now(&self) {
+    pub(crate) fn save_folders_now(&self) {
         let bat = self.quick_bar.as_ref().map(|q| q.at).unwrap_or((QDEFAULT_X, QDEFAULT_Y));
         save_state(&self.folder_root, bat, &self.folders);
+    }
+
+    fn toggle_folder_fold(&mut self, idx: usize) {
+        if idx >= self.folders.len() { return; }
+        let m = card_metrics(self.cfg.shelf_icon);
+        let (ax, ay) = self.folders[idx].at;
+        let aw = self.folders[idx].size.0;
+        let old_h = self.folders[idx].size.1;
+        self.folders[idx].fold = !self.folders[idx].fold;
+        let new_h = card_height(self.folders[idx].entries.len(), self.folders[idx].fold, m).0;
+        self.folders[idx].size.1 = new_h;
+        self.folders[idx].dirty = true;
+        self.save_folders_now();
+        self.folder_draw_one(idx);
+        self.desktop_reflow_column(ax, ay, aw, old_h, new_h, None, Some(idx));
     }
 
     pub fn quick_bar_draw(&mut self) {
@@ -1349,10 +1364,7 @@ impl App {
             }
             Act::FolderFold(id) => {
                 if let Some(idx) = self.folders.iter().position(|f| f.id == *id) {
-                    self.folders[idx].fold = !self.folders[idx].fold;
-                    self.folders[idx].dirty = true;
-                    self.save_folders_now();
-                    self.folder_draw_one(idx);
+                    self.toggle_folder_fold(idx);
                 }
                 true
             }
@@ -1721,10 +1733,7 @@ impl App {
                         Some(PortalHit::MinusAlpha) => self.adjust_alpha(-0.05),
                         Some(PortalHit::PlusAlpha) => self.adjust_alpha(0.05),
                         Some(PortalHit::ToggleFold) => {
-                            self.folders[idx].fold = !self.folders[idx].fold;
-                            self.folders[idx].dirty = true;
-                            self.save_folders_now();
-                            self.folder_draw_one(idx);
+                            self.toggle_folder_fold(idx);
                         }
                         Some(PortalHit::Item(i)) => {
                             if let Some(e) = self.folders[idx].entries.get(i).cloned() {
