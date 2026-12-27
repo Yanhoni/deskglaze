@@ -33,8 +33,8 @@ const MIN_H: f32 = 110.0;
 const MAX_H: f32 = 280.0;
 const RAD: f32 = 18.0;
 const PAD: f32 = 28.0;
-const DEFAULT_X: f32 = 64.0;
-const DEFAULT_Y: f32 = 260.0;
+const DEFAULT_X: f32 = 320.0;
+const DEFAULT_Y: f32 = 280.0;
 const MAX_GIF_FRAMES: u32 = 96;
 const MAX_MEDIA_DIM: f32 = 420.0;
 
@@ -522,7 +522,7 @@ impl NoteWin {
         if let Some(m) = &self.media {
             if !self.data.frameless && has_txt {
                 let lines = wrap_lines(g, &self.data.text, BASE_TEXT_W - 32.0, 13.5);
-                let h = (158.0 + lines.len() as f32 * 20.0 + 18.0 + extra_draw).clamp(210.0, 380.0);
+                let h = (182.0 + lines.len() as f32 * 20.0 + 18.0 + extra_draw).clamp(234.0, 404.0);
                 return (BASE_TEXT_W, h);
             }
             let aspect = (m.h as f32 / m.w.max(1) as f32).clamp(0.35, 2.0);
@@ -950,10 +950,10 @@ impl App {
                                 let avail_w = bw - 20.0;
                                 let k = (avail_w / mw.max(1) as f32).min(img_box_h / mh.max(1) as f32);
                                 let (dw, dh) = (mw as f32 * k, mh as f32 * k);
-                                let img_r = R::new((bw - dw) * 0.5, 10.0 + (img_box_h - dh) * 0.5, dw, dh);
+                                let img_r = R::new((bw - dw) * 0.5, 34.0 + (img_box_h - dh) * 0.5, dw, dh);
                                 g.image_round(bmp, img_r, 12.0);
                                 let lines = wrap_lines(g, &text, bw - 32.0, 13.5);
-                                let mut ly = 158.0;
+                                let mut ly = 182.0;
                                 let bot_lim = bh - if drawing { 42.0 } else { 14.0 };
                                 for line in lines {
                                     if ly > bot_lim { break; }
@@ -1023,45 +1023,51 @@ impl App {
 
                         // 悬停或手写/拖拽时显示工具按钮与旋转/缩放手柄
                         if hover || drawing || drag_mode != DragMode::None {
-                            let btn_bg = rgba(0x000000, if tint != 0 { 0.14 } else if g.lit() { 0.36 } else { 0.16 });
-                            let btn_fg = fg;
                             let over = |r: R| r.has(mx, my);
-                            let bar_y = if has_media && frameless { 8.0 } else { 9.0 };
-                            let mut bx = bw - 26.0;
+                            let bar_y = 8.0;
+                            let pill_cnt: f32 = if !has_media { 7.0 } else { 6.0 };
+                            let pill_w = pill_cnt * 22.0 + 6.0;
+                            let pill_r = R::new(bw - 8.0 - pill_w, bar_y - 3.0, pill_w, 25.0);
+                            g.fill(pill_r, 12.5, rgba(0x16161C, 0.82));
+                            g.stroke(pill_r, 12.5, rgba(0xFFFFFF, 0.22), 1.0);
+                            let btn_fg = rgba(0xFFFFFF, 0.96);
+                            let btn_bg = rgba(0xFFFFFF, 0.0);
+                            let btn_hot = rgba(0xFFFFFF, 0.22);
+                            let mut bx = bw - 29.0;
 
                             let close_r = R::new(bx, bar_y, 19.0, 19.0);
-                            g.fill(close_r, 9.5, if over(close_r) { rgba(0xFF453A, 0.88) } else { btn_bg });
-                            g.glyph(0xE711, close_r, 8.0, if over(close_r) { rgba(0xFFFFFF, 1.0) } else { btn_fg });
+                            g.fill(close_r, 9.5, if over(close_r) { rgba(0xFF453A, 0.92) } else { btn_bg });
+                            g.glyph(0xE711, close_r, 8.0, btn_fg);
                             hits.push((close_r, NHit::Close));
                             bx -= 22.0;
 
                             let pin_r = R::new(bx, bar_y, 19.0, 19.0);
-                            g.fill(pin_r, 9.5, if is_top { C { a: 0.36, ..g.accent } } else { btn_bg });
-                            g.glyph(if is_top { 0xE77A } else { 0xE718 }, pin_r, 9.0, if is_top { g.accent } else { btn_fg });
+                            g.fill(pin_r, 9.5, if is_top { g.accent } else if over(pin_r) { btn_hot } else { btn_bg });
+                            g.glyph(if is_top { 0xE77A } else { 0xE718 }, pin_r, 9.0, btn_fg);
                             hits.push((pin_r, NHit::PinTop));
                             bx -= 22.0;
 
                             let img_r = R::new(bx, bar_y, 19.0, 19.0);
-                            g.fill(img_r, 9.5, if over(img_r) { g.hover() } else { btn_bg });
+                            g.fill(img_r, 9.5, if over(img_r) { btn_hot } else { btn_bg });
                             g.glyph(0xE91B, img_r, 9.0, btn_fg);
                             hits.push((img_r, NHit::PickMedia));
                             bx -= 22.0;
 
                             let dr_r = R::new(bx, bar_y, 19.0, 19.0);
-                            g.fill(dr_r, 9.5, if drawing { g.accent } else if over(dr_r) { g.hover() } else { btn_bg });
-                            g.glyph(0xED63, dr_r, 9.0, if drawing { rgba(0xFFFFFF, 1.0) } else { btn_fg });
+                            g.fill(dr_r, 9.5, if drawing { g.accent } else if over(dr_r) { btn_hot } else { btn_bg });
+                            g.glyph(0xED63, dr_r, 9.0, btn_fg);
                             hits.push((dr_r, NHit::DrawToggle));
                             bx -= 22.0;
 
                             let ed_r = R::new(bx, bar_y, 19.0, 19.0);
-                            g.fill(ed_r, 9.5, if over(ed_r) { g.hover() } else { btn_bg });
+                            g.fill(ed_r, 9.5, if over(ed_r) { btn_hot } else { btn_bg });
                             g.glyph(0xE70F, ed_r, 9.0, btn_fg);
                             hits.push((ed_r, NHit::Edit));
                             bx -= 22.0;
 
                             if !has_media {
                                 let q_r = R::new(bx, bar_y, 19.0, 19.0);
-                                g.fill(q_r, 9.5, if over(q_r) { g.hover() } else { btn_bg });
+                                g.fill(q_r, 9.5, if over(q_r) { btn_hot } else { btn_bg });
                                 g.glyph(0xE72C, q_r, 9.0, btn_fg);
                                 hits.push((q_r, NHit::NextQuote));
                                 bx -= 22.0;
@@ -1069,19 +1075,21 @@ impl App {
 
                             let add_r = R::new(bx, bar_y, 19.0, 19.0);
                             g.fill(add_r, 9.5, if over(add_r) { g.accent } else { btn_bg });
-                            g.glyph(0xE710, add_r, 9.0, if over(add_r) { rgba(0xFFFFFF, 1.0) } else { btn_fg });
+                            g.glyph(0xE710, add_r, 9.0, btn_fg);
                             hits.push((add_r, NHit::NewNote));
 
                             // 顶部居中旋转手柄
                             let rot_r = R::new(bw * 0.5 - 10.0, -22.0, 20.0, 20.0);
-                            g.fill(rot_r, 10.0, if drag_mode == DragMode::Rotate || over(rot_r) { g.accent } else { btn_bg });
-                            g.glyph(0xE7AD, rot_r, 9.5, if drag_mode == DragMode::Rotate || over(rot_r) { rgba(0xFFFFFF, 1.0) } else { btn_fg });
+                            g.fill(rot_r, 10.0, if drag_mode == DragMode::Rotate || over(rot_r) { g.accent } else { rgba(0x16161C, 0.80) });
+                            g.stroke(rot_r, 10.0, rgba(0xFFFFFF, 0.22), 1.0);
+                            g.glyph(0xE7AD, rot_r, 9.5, btn_fg);
                             hits.push((rot_r, NHit::Rotate));
 
                             // 右下角缩放手柄
                             let rs_r = R::new(bw - 18.0, bh - 18.0, 18.0, 18.0);
-                            g.fill(rs_r, 9.0, if drag_mode == DragMode::Resize || over(rs_r) { g.accent } else { btn_bg });
-                            g.glyph(0xE740, rs_r, 8.5, if drag_mode == DragMode::Resize || over(rs_r) { rgba(0xFFFFFF, 1.0) } else { btn_fg });
+                            g.fill(rs_r, 9.0, if drag_mode == DragMode::Resize || over(rs_r) { g.accent } else { rgba(0x16161C, 0.80) });
+                            g.stroke(rs_r, 9.0, rgba(0xFFFFFF, 0.22), 1.0);
+                            g.glyph(0xE740, rs_r, 8.5, btn_fg);
                             hits.push((rs_r, NHit::Resize));
                         }
                     });
@@ -1140,6 +1148,11 @@ impl App {
         let next_id = self.notes.iter().map(|n| n.data.id).max().unwrap_or(0) + 1;
         let offset = ((next_id.saturating_sub(1)) % 6) as f32 * 26.0;
         let mut d = NoteData::default_note(next_id, offset);
+        let sw = (self.screen.right - self.screen.left) as f32 / self.scale;
+        let sh = (self.screen.bottom - self.screen.top) as f32 / self.scale;
+        let x = (sw * 0.42 + offset).clamp(180.0, (sw - 180.0).max(180.0));
+        let y = (sh * 0.36 + offset).clamp(150.0, (sh - 160.0).max(150.0));
+        d.at = (x, y);
         d.quote_idx = (next_id as usize) % QUOTES.len();
         d.text = QUOTES[d.quote_idx].to_string();
         if let Ok(n) = NoteWin::new(&self.g, d, self.scale) {

@@ -144,6 +144,7 @@ pub struct FolderWin {
     pub down: bool,
     pub moved: bool,
     grab: (f32, f32),
+    last_click: Option<Instant>,
     hud: Option<(String, Instant)>,
     hits: Vec<(R, PortalHit)>,
     pub dirty: bool,
@@ -322,6 +323,7 @@ impl FolderWin {
             down: false,
             moved: false,
             grab: (0.0, 0.0),
+            last_click: None,
             hud: None,
             hits: vec![],
             dirty: true,
@@ -1142,7 +1144,7 @@ impl App {
                     let body_r = R::new(0.0, HEAD_H, m.card_w, h - HEAD_H);
                     g.clip(Some(body_r));
                     if entries.is_empty() {
-                        g.text("空文件夹 — 拖入文件/文件夹到此框", body_r, 12.0, false, Al::C, fg2);
+                        g.text("空文件夹 — 拖入文件/文件夹，或双击打开", body_r, 12.0, false, Al::C, fg2);
                     } else {
                         for (idx_e, e) in entries.iter().enumerate() {
                             let col = idx_e % COLS;
@@ -1736,7 +1738,15 @@ impl App {
                                 }
                             }
                         }
-                        _ => {}
+                        Some(PortalHit::Header) | None => {
+                            let dbl = self.folders[idx].last_click.is_some_and(|t| t.elapsed().as_millis() < 420);
+                            if dbl {
+                                self.folders[idx].last_click = None;
+                                tasks::launch(&cur_path, "");
+                            } else {
+                                self.folders[idx].last_click = Some(Instant::now());
+                            }
+                        }
                     }
                 } else if b == 1 {
                     let m = if let Some(PortalHit::Item(i)) = hit {
