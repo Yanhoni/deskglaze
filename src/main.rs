@@ -10,6 +10,8 @@ mod autostart;
 mod backup;
 mod bar;
 mod beat;
+mod binwidget;
+mod bundled;
 mod canvas;
 mod catalog;
 mod center;
@@ -19,11 +21,13 @@ mod desk;
 mod dist;
 mod dock;
 mod drop;
+mod explorerglass;
 mod fade;
 mod feedback;
 mod end;
 mod fan;
 mod flyout;
+mod folderwidget;
 mod fx;
 mod gear;
 mod glance;
@@ -44,9 +48,11 @@ mod lunar;
 mod media;
 mod migrate;
 mod monitor;
+mod musicwidget;
 mod ncm;
 mod net;
 mod news;
+mod notewidget;
 mod panel;
 mod peek;
 mod people;
@@ -62,6 +68,7 @@ mod seek;
 mod popup;
 mod qrc;
 mod settings;
+mod shelf;
 #[cfg(feature = "shot")]
 mod shot;
 mod smart;
@@ -76,6 +83,7 @@ mod wincard;
 mod update;
 mod user;
 mod uwp;
+mod vault;
 mod view;
 mod wall;
 mod weather;
@@ -150,6 +158,9 @@ pub const NOTE_SHRUNK: usize = 29;
 pub const NOTE_PEEK: usize = 30;
 /// 动画播到头，真窗口露出来了：可以盖缝了（见 seam.rs）
 pub const NOTE_SEAM: usize = 65;
+pub const NOTE_NOTE: usize = 66;
+pub const NOTE_FOLDER: usize = 67;
+pub const NOTE_VAULT: usize = 68;
 pub const NOTE_STORE: usize = 21;
 pub const NOTE_PICS: usize = 22;
 pub const NOTE_GLASS: usize = 23;
@@ -376,6 +387,7 @@ fn shutdown_clean(keep_shots: bool) {
     fade::stop();
     let unsaved = a.as_ref().filter(|a| a.cfg_unsaved).map(|a| a.cfg.clone());
     drop(a);
+    explorerglass::restore_all();
     lens::set(false, HWND::default());
     winkey::stop();
     fx::stop();
@@ -448,7 +460,7 @@ fn main() {
         Some("--pick") => { lang::set(config::Config::pick_lang()); match args.get(1) { Some(k) if k.starts_with("backup-") => helper::pick_backup(k == "backup-save"), Some(k) => helper::pick_many(k == "folder"), None => helper::pick_file() } return; }
         #[cfg(feature = "shot")]
         Some("--shot") => { if let Err(e) = unsafe { run() } { config::log(&format!("自检失败: {e}")); } return; }
-        Some("--restore") => { install::restore(); return; }
+        Some("--restore") => { explorerglass::restore_all(); install::restore(); return; }
         Some("--uninstall") => std::process::exit(install::uninstall()),
         Some("--quit") => { if let Some(h) = find_ctl() { unsafe { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); } } return; }
         Some("--open") => {

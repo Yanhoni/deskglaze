@@ -47,7 +47,8 @@ pub enum Do { Media(u8), Timer(u32), Add(u32), Pause, Stop, Watch, WatchStop, Pa
     /** 换一种写法复制，或者打开 */ ClipDo(usize), ClipPin(usize), ClipDel(usize), /** 重试刚才没复制成功的 */ Again,
     /** 用新的倒计时换掉正在走的 */ Swap, /** 不动正在走的倒计时 */ Nah, /** 自定义时长加减 */ Mins(bool),
     /** 音量条 */ Vol, /** 换输出设备 */ Out(usize), /** 切到正在用摄像头（真）或麦克风的应用 */ Who(bool), MicMute,
-    /** 固定为主活动，再点一次取消 */ Lead(A), /** 拖着文件时的落点：假是暂存，真是复制路径 */ Put(bool), /** 切到结束了的任务的窗口 */ Past(usize) }
+    /** 固定为主活动，再点一次取消 */ Lead(A), /** 拖着文件时的落点：假是暂存，真是复制路径 */ Put(bool), /** 切到结束了的任务的窗口 */ Past(usize),
+    /** 剪贴板 / 常用 API 存档子页切换与操作 */ ClipsTab(u8), VaultCopy(usize), VaultDel(usize), VaultAdd, /** 独立音乐歌词小窗 */ MusicWin }
 
 /// 短暂提示
 #[derive(Clone)]
@@ -75,6 +76,12 @@ pub struct Isle {
     pub shelf: Vec<String>,
     /// 最近复制的文字，只在内存里，退出即消失
     pub clips: Vec<Clip>,
+    /// 本机 DPAPI 加密常用 / API 存档（存在 <data>/vault.dat）
+    pub vault: Vec<crate::vault::Entry>,
+    /// A::Clips 子页：0 剪贴板，1 常用 / API 存档
+    pub clips_tab: u8,
+    /// 最近复制成功的存档条目提示：(下标, 时刻)
+    pub vault_copied: Option<(usize, Instant)>,
     /// 看到列表的第几页，换页签时回到开头
     leaf: usize,
     /// 勾选的文件；清空前的文件，用来撤销；已经不在原处的文件
@@ -112,6 +119,10 @@ pub struct Isle {
     notes: (f32, Vec<(notify::Note, Vec<String>)>),
 }
 impl Isle {
+    pub fn with_vault(mut self, vault: Vec<crate::vault::Entry>) -> Self {
+        self.vault = vault;
+        self
+    }
     fn left(&self) -> Option<f32> { self.timer.map(|t| t.2.unwrap_or_else(|| t.0.saturating_duration_since(Instant::now()).as_secs_f32())) }
     fn passed(&self) -> Option<f32> { self.watch.map(|w| w.0 + w.1.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0)) }
     fn running(&self) -> bool { self.timer.is_some_and(|t| t.2.is_none()) || self.watch.is_some_and(|w| w.1.is_some()) }
@@ -548,7 +559,11 @@ impl App {
             // 不止一页时每页一样高，翻页按钮不会从鼠标下面跑掉
             A::Job(_) | A::Past => { let n = s.jobs.len() + s.past.len(); 8.0 + n.min(JOB_PAGE) as f32 * 42.0 + if n > JOB_PAGE { 34.0 } else { 0.0 } }
             A::Shelf => if s.shelf.is_empty() { 92.0 } else { 46.0 + s.shelf.len().min(SHELF_PAGE).div_ceil(6) as f32 * 78.0 },
-            A::Clips => if s.clips.is_empty() { 64.0 } else { 44.0 + s.clips.len().min(CLIP_PAGE).div_ceil(2) as f32 * 30.0 },
+            A::Clips => if s.clips_tab == 1 {
+                if s.vault.is_empty() { 104.0 } else { 72.0 + s.vault.len().min(6) as f32 * 30.0 }
+            } else {
+                28.0 + if s.clips.is_empty() { 64.0 } else { 44.0 + s.clips.len().min(CLIP_PAGE).div_ceil(2) as f32 * 30.0 }
+            },
             A::Sound => 44.0 + s.outs.len().min(6) as f32 * 32.0,
             A::More => 8.0 + self.tabs().1.len() as f32 * 36.0,
             A::Drop => 112.0,
@@ -1051,6 +1066,30 @@ impl App {
             Do::ClipDel(k) => if k < s.clips.len() { s.clips.remove(k); },
             Do::Again => { if let Some(t) = s.again.take() { self.isle_copy(t, t!("island.copied")); } return; }
             Do::ClearClips => s.clips.clear(),
+            Do::ClipsTab(t) => { s.clips_tab = t; s.leaf = 0; }
+            Do::VaultCopy(k) => {
+                if let Some(e) = s.vault.get(k) {
+                    let val = e.value.clone();
+                    let label = e.name.clone();
+                    s.vault_copied = Some((k, Instant::now()));
+                    return self.isle_copy(val, &format!("已复制: {label}"));
+                }
+                return;
+            }
+            Do::VaultDel(k) => {
+                if k < s.vault.len() {
+                    s.vault.remove(k);
+                    crate::vault::save(&s.vault);
+                }
+            }
+            Do::VaultAdd => {
+                crate::vault::open_add_dialog(self.ctl, None, None);
+                return;
+            }
+            Do::MusicWin => {
+                self.music_toggle();
+                return;
+            }
             Do::Go => {
                 let keep = s.keep;
                 let a = self.island.as_mut().and_then(|i| { i.key = false; i.flash.take().or(i.tip.take()) }).and_then(|f| match f.0 { Flash::Msg(_, _, _, _, a) => a, _ => None });
@@ -1067,8 +1106,30 @@ impl App {
         self.draw_bar();
     }
 
+    /// 打开灵动岛并切换到「常用 / API 存档」子页
+    pub fn island_open_vault(&mut self) {
+        if self.away() { return self.home(|a| a.island_open_vault()); }
+        self.isle.page = Some(A::Clips);
+        self.isle.clips_tab = 1;
+        if let Some(i) = &mut self.island {
+            i.open = true;
+            i.flash = None;
+        }
+        self.island_update();
+        self.anim();
+        self.isle_show();
+    }
+    /// 处理 Win32 弹窗回传的新增存档条目（已 DPAPI 加密落盘）
+    pub fn vault_apply_pending(&mut self) {
+        let added = crate::vault::take_pending();
+        if added.is_empty() { return; }
+        self.isle.vault.extend(added);
+        crate::vault::save(&self.isle.vault);
+        self.isle.clips_tab = 1;
+        self.island_update();
+    }
     /// 切到正在播放的应用；它收在托盘里时重新打开
-    fn isle_player(&mut self) {
+    pub(crate) fn isle_player(&mut self) {
         let Some(app) = media::get(|n| n.app.to_lowercase()).filter(|a| !a.is_empty()) else { return };
         if let Some(h) = self.wins.iter().find(|w| w.aumid.to_lowercase() == app || w.exe.to_lowercase().ends_with(&app)).map(|w| w.hwnd) { return self.win_show(h); }
         if app.contains('!') { return tasks::launch(&format!("shell:AppsFolder\\{app}"), ""); }
@@ -1477,43 +1538,78 @@ impl App {
                         btn(g, &mut hits, R::new(x + lead + bw + 10.0, y, bw, 30.0), t!("island.shelf.clear"), rgba(RED, 1.0), Do::ClearFiles);
                     }
                     A::Clips => {
-                        if st.clips.is_empty() { g.text(t!("island.clips.empty"), R::new(x, y0 + 8.0, iw, 24.0), 12.5, false, Al::C, dim); }
-                        let cw = (r.w - 28.0) / 2.0;
-                        let (list, at, all) = smart::leaf(st.clips.len(), CLIP_PAGE, st.leaf);
-                        for (row, k) in list.enumerate() {
-                            let c = &st.clips[k];
-                            let kind = if clever { c.kind } else { Kind::Text };
-                            let q = R::new(r.x + 12.0 + (row % 2) as f32 * (cw + 4.0), y0 + (row / 2) as f32 * 30.0, cw, 28.0);
-                            let hot = over(q);
-                            g.fill(q, 9.0, rgba(0xFFFFFF, if hot { 0.16 } else { 0.06 }));
-                            let m = R::new(q.x + 4.0, q.y, 20.0, 28.0);
-                            // 认得出的画个图标，其他的写序号
-                            match kind {
-                                Kind::Color(v) => { let s = R::new(q.x + 7.0, q.y + 7.0, 14.0, 14.0); g.fill(s, 4.0, rgba(v, 1.0)); g.stroke(s, 4.0, faint, 1.0); }
-                                Kind::Text => g.text(&format!("{}", k + 1), m, 11.0, true, Al::C, rgba(0xFFFFFF, 0.4)),
-                                _ => g.glyph(match kind { Kind::Link => 0xE71B, Kind::Path => 0xE8B7, Kind::Time(_) => 0xE823, _ => 0xE943 }, m, 12.0, blue),
-                            }
-                            let mut s: String = c.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
-                            if let Kind::Time(n) = kind { if let Some(d) = smart::local(n) { s = format!("{d} · {s}"); } }
-                            hits.push((q, Do::Clip(k)));
-                            // 指着时右边是操作，点其他地方是复制
-                            let mut ex = q.x + q.w - 4.0;
-                            if hot {
-                                let turn = match kind { Kind::Text => None, Kind::Link | Kind::Path => Some(0xE8A7), _ => Some(0xE8AB) };
-                                for (ic, d, c) in [(0xE711, Do::ClipDel(k), dim), (if c.pin { 0xE77A } else { 0xE718 }, Do::ClipPin(k), if c.pin { or } else { dim })].into_iter().chain(turn.map(|t| (t, Do::ClipDo(k), blue))) {
-                                    ex -= 24.0;
-                                    let b = R::new(ex, q.y + 2.0, 24.0, 24.0);
-                                    if over(b) { g.fill(b, 12.0, faint); }
-                                    g.glyph(ic, b, 11.0, c);
-                                    hits.push((b, d));
-                                }
-                            } else if c.pin { ex -= 22.0; g.glyph(0xE840, R::new(ex, q.y, 22.0, 28.0), 10.0, or); }
-                            g.text(&s, R::new(q.x + 28.0, q.y, ex - q.x - 32.0, 28.0), 12.5, false, Al::L, white);
+                        let tab_y = y0 - 2.0;
+                        let tw = (iw - 96.0) / 2.0;
+                        for (idx, lbl) in [(0u8, "剪贴板"), (1u8, "常用 / API 存档")] {
+                            let b = R::new(x + idx as f32 * (tw + 6.0), tab_y, tw, 24.0);
+                            let on = st.clips_tab == idx;
+                            g.fill(b, 8.0, rgba(0xFFFFFF, if on { 0.20 } else if over(b) { 0.12 } else { 0.05 }));
+                            g.text(lbl, b, 11.5, on, Al::C, if on { white } else { dim });
+                            hits.push((b, Do::ClipsTab(idx)));
                         }
-                        if !st.clips.is_empty() {
-                            let y = y0 + st.clips.len().min(CLIP_PAGE).div_ceil(2) as f32 * 30.0 + 4.0;
-                            let lead = if all > 1 { pager(g, &mut hits, R::new(x, y - 1.0, 104.0, 30.0), at, all); 60.0 } else { 0.0 };
-                            btn(g, &mut hits, R::new(r.x + r.w / 2.0 - 60.0 + lead, y, 120.0, 28.0), t!("island.clips.clear"), rgba(RED, 1.0), Do::ClearClips);
+                        let add_b = R::new(x + iw - 84.0, tab_y, 84.0, 24.0);
+                        g.fill(add_b, 8.0, rgba(0x0A84FF, if over(add_b) { 0.42 } else { 0.28 }));
+                        g.text("+ 新增存档", add_b, 11.5, true, Al::C, white);
+                        hits.push((add_b, Do::VaultAdd));
+                        let cy0 = y0 + 28.0;
+                        if st.clips_tab == 1 {
+                            if st.vault.is_empty() {
+                                g.text("暂无常用 / API 存档（本机 DPAPI 加密）", R::new(x, cy0 + 8.0, iw, 24.0), 12.0, false, Al::C, dim);
+                            } else {
+                                for (k, e) in st.vault.iter().take(6).enumerate() {
+                                    let q = R::new(r.x + 12.0, cy0 + k as f32 * 30.0, r.w - 24.0, 28.0);
+                                    let hot = over(q);
+                                    g.fill(q, 9.0, rgba(0xFFFFFF, if hot { 0.16 } else { 0.07 }));
+                                    let just = st.vault_copied.is_some_and(|(idx, t)| idx == k && t.elapsed().as_millis() < 1500);
+                                    g.text(&e.name, R::new(q.x + 10.0, q.y, 118.0, 28.0), 12.0, true, Al::L, white);
+                                    let preview = if just { "已复制!".to_string() } else { crate::vault::mask_preview(&e.value) };
+                                    g.text(&preview, R::new(q.x + 132.0, q.y, q.w - 168.0, 28.0), 11.5, false, Al::L, if just { rgba(GREEN, 1.0) } else { dim });
+                                    hits.push((q, Do::VaultCopy(k)));
+                                    if hot {
+                                        let del = R::new(q.x + q.w - 26.0, q.y + 2.0, 24.0, 24.0);
+                                        if over(del) { g.fill(del, 12.0, rgba(RED, 0.30)); }
+                                        g.glyph(0xE711, del, 11.0, dim);
+                                        hits.push((del, Do::VaultDel(k)));
+                                    }
+                                }
+                            }
+                        } else {
+                            if st.clips.is_empty() { g.text(t!("island.clips.empty"), R::new(x, cy0 + 8.0, iw, 24.0), 12.5, false, Al::C, dim); }
+                            let cw = (r.w - 28.0) / 2.0;
+                            let (list, at, all) = smart::leaf(st.clips.len(), CLIP_PAGE, st.leaf);
+                            for (row, k) in list.enumerate() {
+                                let c = &st.clips[k];
+                                let kind = if clever { c.kind } else { Kind::Text };
+                                let q = R::new(r.x + 12.0 + (row % 2) as f32 * (cw + 4.0), cy0 + (row / 2) as f32 * 30.0, cw, 28.0);
+                                let hot = over(q);
+                                g.fill(q, 9.0, rgba(0xFFFFFF, if hot { 0.16 } else { 0.06 }));
+                                let m = R::new(q.x + 4.0, q.y, 20.0, 28.0);
+                                match kind {
+                                    Kind::Color(v) => { let s = R::new(q.x + 7.0, q.y + 7.0, 14.0, 14.0); g.fill(s, 4.0, rgba(v, 1.0)); g.stroke(s, 4.0, faint, 1.0); }
+                                    Kind::Text => g.text(&format!("{}", k + 1), m, 11.0, true, Al::C, rgba(0xFFFFFF, 0.4)),
+                                    _ => g.glyph(match kind { Kind::Link => 0xE71B, Kind::Path => 0xE8B7, Kind::Time(_) => 0xE823, _ => 0xE943 }, m, 12.0, blue),
+                                }
+                                let mut s: String = c.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+                                if let Kind::Time(n) = kind { if let Some(d) = smart::local(n) { s = format!("{d} · {s}"); } }
+                                hits.push((q, Do::Clip(k)));
+                                let mut ex = q.x + q.w - 4.0;
+                                if hot {
+                                    let turn = match kind { Kind::Text => None, Kind::Link | Kind::Path => Some(0xE8A7), _ => Some(0xE8AB) };
+                                    for (ic, d, c) in [(0xE711, Do::ClipDel(k), dim), (if c.pin { 0xE77A } else { 0xE718 }, Do::ClipPin(k), if c.pin { or } else { dim })].into_iter().chain(turn.map(|t| (t, Do::ClipDo(k), blue))) {
+                                        ex -= 24.0;
+                                        let b = R::new(ex, q.y + 2.0, 24.0, 24.0);
+                                        if over(b) { g.fill(b, 12.0, faint); }
+                                        g.glyph(ic, b, 11.0, c);
+                                        hits.push((b, d));
+                                    }
+                                } else if c.pin { ex -= 22.0; g.glyph(0xE840, R::new(ex, q.y, 22.0, 28.0), 10.0, or); }
+                                g.text(&s, R::new(q.x + 28.0, q.y, ex - q.x - 32.0, 28.0), 12.5, false, Al::L, white);
+                            }
+                            if !st.clips.is_empty() {
+                                let y = cy0 + st.clips.len().min(CLIP_PAGE).div_ceil(2) as f32 * 30.0 + 4.0;
+                                let lead = if all > 1 { pager(g, &mut hits, R::new(x, y - 1.0, 104.0, 30.0), at, all); 60.0 } else { 0.0 };
+                                btn(g, &mut hits, R::new(r.x + r.w / 2.0 - 60.0 + lead, y, 120.0, 28.0), t!("island.clips.clear"), rgba(RED, 1.0), Do::ClearClips);
+                            }
                         }
                     }
                     A::Sound => {

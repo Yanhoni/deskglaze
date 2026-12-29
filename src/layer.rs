@@ -88,11 +88,11 @@ pub struct Layer {
     /// 拖着时换了缩放不同的屏：玻璃等松手再重建，不然窗口没了就接不到鼠标
     stale: bool,
     reel: Reel,
-    pub plug: String, pub name: String, pub surf: Surface, pub at: (f32, f32), size: (f32, f32), draw: Vec<Op>, hit: bool, deep: bool, glass: Option<f32>, near: f32,
+    pub plug: String, pub name: String, pub surf: Surface, pub at: (f32, f32), pub size: (f32, f32), draw: Vec<Op>, hit: bool, pub deep: bool, glass: Option<f32>, near: f32,
     /// 上次告诉插件的鼠标位置，不在附近时为空
     met: Option<(f32, f32)>,
     /// 要重画：内容变了，或者图片还没读好
-    dirty: bool, down: bool, over: bool, moved: Instant, down_at: Instant,
+    pub dirty: bool, down: bool, over: bool, moved: Instant, down_at: Instant,
     /// 按下时鼠标和图层的位置；按着的时候告诉过插件的鼠标位置
     grab: (f32, f32), from: (f32, f32), said: Vec<(f32, f32)>,
     /// 插件正让图层跟着鼠标走，也就是在拖动摆放
@@ -101,6 +101,8 @@ pub struct Layer {
     off: (f32, f32), place: Option<(f32, f32)>,
     /// 选中等着对齐，过一阵没动静就取消
     pick: Option<Instant>,
+    /// 与桌面分组卡片共同参与对齐的多选状态
+    pub selected: bool,
     /// 从什么时候开始看不见
     hid: Option<Instant>,
 }
@@ -161,7 +163,7 @@ impl Layer {
     }
     fn new(g: &Gfx, plug: &str, name: &str, scale: f32, (hit, deep, glass): (bool, bool, Option<f32>)) -> Option<Layer> {
         let now = Instant::now();
-        Some(Layer { screen: String::new(), stale: false, reel: Reel::default(), plug: plug.into(), name: name.into(), surf: Self::window(g, scale, hit, deep, glass.is_some())?, at: (0.0, 0.0), size: (0.0, 0.0), draw: vec![], hit, deep, glass, near: 0.0, met: None, dirty: true, down: false, over: false, moved: now, down_at: now, grab: (0.0, 0.0), from: (0.0, 0.0), said: vec![], drag: false, off: (0.0, 0.0), place: None, pick: None, hid: None })
+        Some(Layer { screen: String::new(), stale: false, reel: Reel::default(), plug: plug.into(), name: name.into(), surf: Self::window(g, scale, hit, deep, glass.is_some())?, at: (0.0, 0.0), size: (0.0, 0.0), draw: vec![], hit, deep, glass, near: 0.0, met: None, dirty: true, down: false, over: false, moved: now, down_at: now, grab: (0.0, 0.0), from: (0.0, 0.0), said: vec![], drag: false, off: (0.0, 0.0), place: None, pick: None, selected: false, hid: None })
     }
 }
 
@@ -472,6 +474,18 @@ impl App {
     }
     /// 画布重建后全部重画
     pub fn layer_redraw(&mut self) { for l in &mut self.layers { (l.dirty, l.reel) = (true, Reel::default()); } self.layer_draw(); }
+    /// 重建桌面图层表面（切换材质/DPI/渲染后端时调用）
+    pub fn layer_rebuild(&mut self) {
+        let scales: Vec<f32> = self.layers.iter().map(|l| self.spot_or(&l.screen).scale).collect();
+        for (l, s) in self.layers.iter_mut().zip(scales) {
+            if let Some(ns) = Layer::window(&self.g, s, l.hit, l.deep, l.glass.is_some()) {
+                l.surf = ns;
+                l.dirty = true;
+                l.reel = Reel::default();
+            }
+        }
+        self.layer_draw();
+    }
     /// 有变化的下一帧画。插件一条消息常常带着好几块，当场都画完要停顿几十毫秒
     pub fn layer_draw(&mut self) { self.layer_due = self.layers.iter().any(|l| l.dirty && self.layer_open(l)); }
     /// 画变了的小组件，一帧里最多花几毫秒，画不完的下一帧接着画
@@ -510,8 +524,13 @@ impl App {
                 l.surf.liquid.set(look.0 == crate::config::LIQUID);
                 l.surf.glass((look.0 < crate::config::CLEAR).then_some(full), r, self.cfg.blur);
             }
-            // 小组件的文字跟着它背后的壁纸变深浅；自己写死了颜色的不受影响
-            let ink = if l.deep && self.cfg.desk_ink {
+            // 小组件的文字跟着它背后的壁纸变深浅（兼顾手动字色与动态壁纸）；自己写死了颜色的不受影响
+            let desk_c = if l.deep && (!self.cfg.shelf_ink_auto || self.cfg.desk_ink) {
+                Some(self.desktop_ink(if glass.is_none() { 0.0 } else { look.1 }, None))
+            } else if l.deep && self.cfg.shelf_ink_auto {
+                crate::wall::live_lum().map(|_| self.desktop_ink(if glass.is_none() { 0.0 } else { look.1 }, None))
+            } else { None };
+            let ink = if desk_c.is_some() { 0 } else if l.deep && self.cfg.desk_ink {
                 crate::wall::pick(mon);
                 let b = |v: i32, n: i32, a: i32, m: i32| ((v - a) as f32 / m.max(1) as f32, (v + n - a) as f32 / m.max(1) as f32);
                 let ((x0, x1), (y0, y1)) = (b(x, l.surf.w, q.left, q.right - q.left), b(y, l.surf.h, q.top, q.bottom - q.top));
@@ -522,12 +541,14 @@ impl App {
                     if v * (1.0 - a) + crate::wall::lum(t.b, t.g, t.r) * a > 0.55 { 2 } else { 1 }
                 })
             } else { 0 };
-            let pick = l.pick.is_some();
+            let pick = l.pick.is_some() || l.selected;
             l.surf.draw(&self.g, |g| {
                 if let Some(r) = glass { g.plate(full, r, look); }
+                g.desktop_ink.set(desk_c);
                 g.ink.set(ink);
                 canvas::draw(g, full, 1.0, s, &l.draw, pic);
                 g.ink.set(0);
+                g.desktop_ink.set(None);
                 if pick {
                     let r = glass.unwrap_or(12.0);
                     g.fill(full, r, C { a: 0.10, ..g.accent });
@@ -667,8 +688,38 @@ impl App {
         l.deep && l.hit && l.surf.shown.get() && l.size.0 >= 8.0 && l.size.1 >= 8.0 && (l.size.0 < w * 0.8 || l.size.1 < h * 0.8)
     }
     fn layer_peers(&self, k: usize) -> Vec<R> {
-        let mon = self.spot_or(&self.layers[k].screen).mon;
-        self.layers.iter().enumerate().filter(|(i, l)| *i != k && self.spot_or(&l.screen).mon == mon && self.layer_fits(l)).map(|(_, l)| R::new(l.at.0, l.at.1, l.size.0, l.size.1)).collect()
+        let p = self.spot_or(&self.layers[k].screen);
+        let mon = p.mon;
+        let mut v: Vec<R> = self.layers.iter().enumerate()
+            .filter(|(i, l)| *i != k && self.spot_or(&l.screen).mon == mon && self.layer_fits(l))
+            .map(|(_, l)| R::new(l.at.0, l.at.1, l.size.0, l.size.1))
+            .collect();
+        if p.at.is_none() {
+            for c in &self.shelves {
+                v.push(R::new(c.at.0, c.at.1, c.size.0, c.size.1));
+            }
+            for f in &self.folders {
+                v.push(R::new(f.at.0, f.at.1, f.size.0, f.size.1));
+            }
+        }
+        v
+    }
+    /// 将指定桌面图层直接移动到目标逻辑坐标（并通知插件持久化位置）
+    pub fn layer_move_to(&mut self, i: usize, x: f32, y: f32) {
+        let Some(screen) = self.layers.get(i).map(|l| l.screen.clone()) else { return };
+        let p = self.spot_or(&screen);
+        let (w, h) = p.size();
+        let Some(l) = self.layers.get_mut(i) else { return };
+        let to = (x.clamp(0.0, (w - l.size.0).max(0.0)), y.clamp(0.0, (h - l.size.1).max(0.0)));
+        if close(to, l.at, 0.05) { return; }
+        l.off = (l.off.0 + to.0 - l.at.0, l.off.1 + to.1 - l.at.1);
+        (l.at, l.place, l.dirty) = (to, Some(to), true);
+        let (px, py) = p.pos(to);
+        let (pw, ph) = ((l.size.0 * p.scale).round() as i32, (l.size.1 * p.scale).round() as i32);
+        l.surf.place(px, py, pw, ph);
+        let (plug, name) = (l.plug.clone(), l.name.clone());
+        self.plugins.layer_event(&plug, &format!("{{\"name\":{},\"type\":\"place\",\"x\":{:.1},\"y\":{:.1}}}", crate::live::quote(&name), to.0, to.1));
+        self.layer_draw();
     }
     pub fn layer_pick(&mut self, k: usize) {
         if !self.layer_fits(&self.layers[k]) { return; }
@@ -836,7 +887,7 @@ mod tests {
         let mut l = Layer {
             screen: String::new(), stale: false, surf: Surface::bare(windows::core::w!("STATIC"), false, 1.0).unwrap(), reel: Reel::default(), plug: "a".into(), name: "p".into(), at: (0.0, 0.0), size: (300.0, 200.0),
             draw: canvas::parse("circle 1 1 1 fg"), hit: true, deep: false, glass: None, near: 0.0, met: None, dirty: false, down: false, over: false, moved: Instant::now(), down_at: Instant::now(),
-            grab: (0.0, 0.0), from: (0.0, 0.0), said: vec![], drag: false, off: (0.0, 0.0), place: None, pick: None, hid: None,
+            grab: (0.0, 0.0), from: (0.0, 0.0), said: vec![], drag: false, off: (0.0, 0.0), place: None, pick: None, selected: false, hid: None,
         };
         l.surf.place(-9000, -9000, 300, 200);
         assert_eq!(l.surf.pixels().unwrap().len(), 300 * 200 * 4);

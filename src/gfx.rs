@@ -202,8 +202,12 @@ pub struct Gfx {
     pub style: u8,
     pub alpha: f32,
     pub blur: f32,
+    /// 自定义液态玻璃/底板染色（None 时跟随主题或配色）
+    pub glass_tint: Option<u32>,
     /// 文字颜色覆盖：0 跟随主题 1 浅色 2 深色
     pub ink: std::cell::Cell<u8>,
+    /// 桌面卡片与桌面小组件统一文字色覆盖（RGB；为 Some 时覆盖 fg/fg2/track/hover/line）
+    pub desktop_ink: std::cell::Cell<Option<u32>>,
     /// 液态玻璃的渐变画刷（表面、边缘），首次使用时创建
     grads: std::cell::OnceCell<Option<(ID2D1LinearGradientBrush, ID2D1LinearGradientBrush)>>,
     /// 当前表面左上角（相对主屏的物理像素）；有值时液态玻璃边缘折射壁纸
@@ -257,7 +261,7 @@ impl Gfx {
             let has = |f: PCWSTR| all.as_ref().is_none_or(|c: &IDWriteFontCollection| { let (mut i, mut ok) = (0, Default::default()); c.FindFamilyName(f, &mut i, &mut ok).is_err() || ok.as_bool() });
             let or = |new: PCWSTR, old: PCWSTR| if has(new) { new } else { old };
             let fams = (or(w!("Segoe UI Variable Text"), w!("Segoe UI")), or(w!("Segoe Fluent Icons"), w!("Segoe MDL2 Assets")));
-            Ok(Gfx { fams, old_icons: !has(w!("Segoe Fluent Icons")), dw, rt, soft, gpu, d2d, kind, lost: Default::default(), fails: Default::default(), brush, p_text, p_bold, p_smooth, rmode: std::cell::Cell::new(1), fmts: Default::default(), widths: Default::default(), lines: Default::default(), clips: Default::default(), comp: None, acrylic: false, queue: None, dark: false, pal: 0, tones: None, accent: rgba(0x0A84FF, 1.0), edge: 1.0, shadow: 1.0, cast: (0.0, 1.0), finish: Default::default(), font: 0, style: 0, alpha: 0.55, blur: 1.0, ink: Default::default(), grads: Default::default(), origin: Default::default(), lens: Default::default(), bend: Default::default(), dry: std::cell::Cell::new(false), look: std::cell::Cell::new(255), flat: Default::default() })
+            Ok(Gfx { fams, old_icons: !has(w!("Segoe Fluent Icons")), dw, rt, soft, gpu, d2d, kind, lost: Default::default(), fails: Default::default(), brush, p_text, p_bold, p_smooth, rmode: std::cell::Cell::new(1), fmts: Default::default(), widths: Default::default(), lines: Default::default(), clips: Default::default(), comp: None, acrylic: false, queue: None, dark: false, pal: 0, tones: None, accent: rgba(0x0A84FF, 1.0), edge: 1.0, shadow: 1.0, cast: (0.0, 1.0), finish: Default::default(), font: 0, style: 0, alpha: 0.55, blur: 1.0, glass_tint: None, ink: Default::default(), desktop_ink: Default::default(), grads: Default::default(), origin: Default::default(), lens: Default::default(), bend: Default::default(), dry: std::cell::Cell::new(false), look: std::cell::Cell::new(255), flat: Default::default() })
         }
     }
 
@@ -313,8 +317,16 @@ impl Gfx {
     /// 当前配色的 (底色, 文字)
     fn duo(&self) -> (u32, u32) { if let Some([d, l]) = self.tones { return if self.dark { d } else { l }; } let p = &crate::config::PALS[self.pal as usize]; if self.dark { p.dark } else { p.light } }
     pub fn base(&self, a: f32) -> C { rgba(self.duo().0, a) }
-    pub fn fg(&self) -> C { if self.pal > 0 && self.ink.get() == 0 { return rgba(self.duo().1, 0.97); } if self.lit() { rgba(0xFFFFFF, 0.95) } else { rgba(0x101012, 0.92) } }
-    pub fn fg2(&self) -> C { if self.pal > 0 && self.ink.get() == 0 { return rgba(self.duo().1, 0.64); } if self.lit() { rgba(0xFFFFFF, 0.60) } else { rgba(0x000000, 0.64) } }
+    pub fn fg(&self) -> C {
+        if let Some(c) = self.desktop_ink.get() { return rgba(c, 0.96); }
+        if self.pal > 0 && self.ink.get() == 0 { return rgba(self.duo().1, 0.97); }
+        if self.lit() { rgba(0xFFFFFF, 0.95) } else { rgba(0x101012, 0.92) }
+    }
+    pub fn fg2(&self) -> C {
+        if let Some(c) = self.desktop_ink.get() { return rgba(c, 0.68); }
+        if self.pal > 0 && self.ink.get() == 0 { return rgba(self.duo().1, 0.64); }
+        if self.lit() { rgba(0xFFFFFF, 0.60) } else { rgba(0x000000, 0.64) }
+    }
     pub fn tint(&self, style: u8, alpha: f32) -> C {
         use crate::config::*;
         let a = match style {
@@ -323,6 +335,7 @@ impl Gfx {
             SOLID => alpha.max(0.9),
             _ => alpha,
         };
+        if let Some(c) = self.glass_tint { return rgba(c, a); }
         if self.pal > 0 { return self.base(a); }
         rgba(match (self.dark, style == SOLID) { (true, false) => 0x1E1E20, (true, true) => 0x242426, (false, false) => 0xF6F6F8, _ => 0xF2F2F4 }, a)
     }
@@ -340,7 +353,10 @@ impl Gfx {
         if self.dark { rgba(0xFFFFFF, if thin { 0.12 } else { 0.10 }) } else { rgba(0xFFFFFF, if thin { 0.36 } else { 0.55 }) }
     }
     /// 控件凹槽：滑轨、分段、输入框
-    pub fn track(&self) -> C { if self.lit() { rgba(0xFFFFFF, 0.15) } else { rgba(0x000000, 0.085) } }
+    pub fn track(&self) -> C {
+        if let Some(c) = self.desktop_ink.get() { return rgba(c, 0.14); }
+        if self.lit() { rgba(0xFFFFFF, 0.15) } else { rgba(0x000000, 0.085) }
+    }
     /// 白色滑块
     pub fn knob(&self, r: R) {
         let rad = r.h / 2.0;
@@ -363,8 +379,14 @@ impl Gfx {
     pub fn fade(&self, r: R, c: C, up: bool) {
         for i in 0..8 { self.fill(R::new(r.x, r.y + r.h * i as f32 / 8.0, r.w, r.h / 8.0), 0.0, C { a: c.a * (if up { i as f32 + 0.5 } else { 7.5 - i as f32 }) / 8.0, ..c }); }
     }
-    pub fn hover(&self) -> C { if self.lit() { rgba(0xFFFFFF, 0.14) } else { rgba(0x000000, 0.08) } }
-    pub fn line(&self) -> C { if self.lit() { rgba(0xFFFFFF, 0.14) } else { rgba(0x000000, 0.10) } }
+    pub fn hover(&self) -> C {
+        if let Some(c) = self.desktop_ink.get() { return rgba(c, 0.13); }
+        if self.lit() { rgba(0xFFFFFF, 0.14) } else { rgba(0x000000, 0.08) }
+    }
+    pub fn line(&self) -> C {
+        if let Some(c) = self.desktop_ink.get() { return rgba(c, 0.15); }
+        if self.lit() { rgba(0xFFFFFF, 0.14) } else { rgba(0x000000, 0.10) }
+    }
 
     fn br(&self, c: C) -> &ID2D1SolidColorBrush { unsafe { self.brush.SetColor(&c) }; &self.brush }
 
@@ -386,6 +408,30 @@ impl Gfx {
     pub fn image(&self, b: &ID2D1Bitmap, r: R, op: f32) {
         if self.dry.get() { return; }
         unsafe { self.rt.DrawBitmap(b, Some(&r.d2()), op, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
+    }
+    /// 绕矩形中心旋转绘制位图（deg 为顺时针角度）
+    pub fn image_rot(&self, b: &ID2D1Bitmap, r: R, op: f32, deg: f32) {
+        if self.dry.get() || r.w <= 0.0 || r.h <= 0.0 { return; }
+        if deg.abs() < 0.01 { return self.image(b, r, op); }
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.rt.GetTransform(&mut old);
+            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let rad = deg.to_radians();
+            let (c, sn) = (rad.cos(), rad.sin());
+            let (m11, m12, m21, m22) = (c, sn, -sn, c);
+            let (m31, m32) = (cx - cx * m11 - cy * m21, cy - cx * m12 - cy * m22);
+            self.rt.SetTransform(&Matrix3x2 {
+                M11: m11 * old.M11 + m12 * old.M21,
+                M12: m11 * old.M12 + m12 * old.M22,
+                M21: m21 * old.M11 + m22 * old.M21,
+                M22: m21 * old.M12 + m22 * old.M22,
+                M31: m31 * old.M11 + m32 * old.M21 + old.M31,
+                M32: m31 * old.M12 + m32 * old.M22 + old.M32,
+            });
+            self.rt.DrawBitmap(b, Some(&r.d2()), op, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            self.rt.SetTransform(&old);
+        }
     }
     /// 动作图里的一格画进 r。b 是补成正方形的整张图，按格子的长宽比算出图真正占的那一块；deg 为绕中心顺时针角度
     pub fn sprite(&self, b: &ID2D1Bitmap, r: R, (cols, rows, n): (u32, u32, u32), flip: bool, deg: f32) {
@@ -720,6 +766,81 @@ impl Gfx {
             self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: q.d2(), radiusX: (rad - 0.5).max(0.0), radiusY: (rad - 0.5).max(0.0) }, rim, 1.0, None);
         }
         self.stroke(r.inset(-0.4), rad + 0.4, rgba(0, if self.dark { 0.50 } else { 0.20 }), 0.8);
+        if let Some(c) = self.glass_tint {
+            self.stroke(r.inset(1.2), (rad - 1.2).max(0.0), rgba(c, (0.38 * self.edge.max(0.5)).min(0.65)), 1.2);
+        }
+    }
+    /// 在当前 D2D 变换基础上平移 (dx, dy) 后执行绘制，结束后自动恢复原变换
+    pub fn shifted(&self, dx: f32, dy: f32, f: impl FnOnce()) {
+        if dx.abs() < 0.001 && dy.abs() < 0.001 {
+            f();
+            return;
+        }
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.rt.GetTransform(&mut old);
+            let mut next = old;
+            next.M31 += dx * old.M11 + dy * old.M21;
+            next.M32 += dx * old.M12 + dy * old.M22;
+            self.rt.SetTransform(&next);
+            f();
+            self.rt.SetTransform(&old);
+        }
+    }
+    /// 在当前 D2D 变换基础上绕 (cx, cy) 顺时针旋转 deg 度后执行绘制，结束后自动恢复原变换
+    pub fn rotated(&self, cx: f32, cy: f32, deg: f32, f: impl FnOnce()) {
+        if deg.abs() < 0.01 {
+            f();
+            return;
+        }
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.rt.GetTransform(&mut old);
+            let rad = deg.to_radians();
+            let (c, sn) = (rad.cos(), rad.sin());
+            let rot = Matrix3x2 {
+                M11: c,
+                M12: sn,
+                M21: -sn,
+                M22: c,
+                M31: cx - cx * c + cy * sn,
+                M32: cy - cx * sn - cy * c,
+            };
+            let next = Matrix3x2 {
+                M11: rot.M11 * old.M11 + rot.M12 * old.M21,
+                M12: rot.M11 * old.M12 + rot.M12 * old.M22,
+                M21: rot.M21 * old.M11 + rot.M22 * old.M21,
+                M22: rot.M21 * old.M12 + rot.M22 * old.M22,
+                M31: rot.M31 * old.M11 + rot.M32 * old.M21 + old.M31,
+                M32: rot.M31 * old.M12 + rot.M32 * old.M22 + old.M32,
+            };
+            self.rt.SetTransform(&next);
+            f();
+            self.rt.SetTransform(&old);
+        }
+    }
+    /// 在当前 D2D 变换基础上按 (sx, sy) 缩放局部坐标后执行绘制，结束后自动恢复原变换
+    pub fn scaled(&self, sx: f32, sy: f32, f: impl FnOnce()) {
+        if (sx - 1.0).abs() < 0.001 && (sy - 1.0).abs() < 0.001 {
+            f();
+            return;
+        }
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.rt.GetTransform(&mut old);
+            let sc = Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: 0.0, M32: 0.0 };
+            let next = Matrix3x2 {
+                M11: sc.M11 * old.M11 + sc.M12 * old.M21,
+                M12: sc.M11 * old.M12 + sc.M12 * old.M22,
+                M21: sc.M21 * old.M11 + sc.M22 * old.M21,
+                M22: sc.M21 * old.M12 + sc.M22 * old.M22,
+                M31: sc.M31 * old.M11 + sc.M32 * old.M21 + old.M31,
+                M32: sc.M31 * old.M12 + sc.M32 * old.M22 + old.M32,
+            };
+            self.rt.SetTransform(&next);
+            f();
+            self.rt.SetTransform(&old);
+        }
     }
     /// 玻璃边缘的折射：把壁纸按凸透镜弧度向内弯折，只处理最外一圈
     fn refract(&self, r: R, rad: f32) {
@@ -1182,6 +1303,8 @@ impl Surface {
         let POINT { x, y } = self.pos();
         RECT { left: x, top: y, right: x + self.w, bottom: y + self.h }
     }
+    /// 桌面背景亮度仅由 wall::sample_screen_lum（只读 Progman/WorkerW）提供，避免被前景窗口误判
+    pub fn live_lum(&self) -> Option<f32> { None }
     /// 几何不变时不重画。只有首次显示才会改变 Z 序，调用方据此恢复弹层。
     pub fn show_sensor(&mut self, g: &Gfx, q: (i32, i32, i32, i32)) -> bool {
         let shown = self.shown.get();

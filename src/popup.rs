@@ -68,6 +68,11 @@ pub enum Act {
     /** 面板里的动作 */ Ui(String), /** 开关、分段：(动作, 新的值) */ UiSet(String, String), /** 紧凑下拉选项菜单：(动作, 选项, 当前值) */ UiDrop(String, Vec<String>, String), /** 滑块 */ UiSlide(String), /** 画布：(动作, 位置, 倍数) */ UiAt(String, R, f32), /** 点了插件的提醒 */ PlugOpen(String), /** 插件前移 / 后移 */ PlugShift(String, i32), /** 按住拖动，给插件排序 */ PlugGrip(String), /** 允许 / 不许上灵动岛 */ IsleAllow(String), /** 这个应用的播放 / 进度不上灵动岛，再点一次恢复：(是进度, 应用, 显示名) */ IsleHush(bool, String, String), /** 岛上的活动前移 / 后移 */ IsleShift(String, i32), PlugPage(String), PlugSet(String, String), PlugSlide(String), PlugFocus(String), PlugReset, StoreGet(String), StoreList, /** 商店里选分类 */ StoreTab(String), /** 插件页只看哪一类 */ PlugKind(String), StoreClear, PlugDrop(String),
     /** 某块屏上的顶栏（假）/ Dock（真） */ Screen(String, bool), /** 托盘、灵动岛、通知放在哪块屏 */ Home(String),
     /** Alt+Tab 窗口切换器 */ SwitchPick(usize), SwitchClose(usize), SwitchReset, SwitcherKey(bool),
+    /** 自定义桌面组件与外观增强 */ ShelfInk(u32), GlassTint(u32), SetNum(&'static str, f32),
+    ShelfRemove(String, String), ShelfMove(String, String, String), ShelfAlign(u8, String), ShelfAutoClassify(bool), ShelfGroupNew,
+    NoteNew, NoteEdit(u32), NoteQuote(u32), NotePickMedia(u32), NoteClearMedia(u32), NoteFrameless(u32), NoteResetRot(u32), NoteResetScale(u32), NoteTop(u32, bool), NoteDelete(u32), NoteTint(u32, u32), NoteResetAlpha(u32), NoteDraw(u32), NoteClearStrokes(u32),
+    FolderNew, FolderMount, FolderSetRoot, FolderRename(u32), FolderColor(u32, u32), FolderRemove(u32), FolderFold(u32), FolderRefresh(u32), FolderNewSub(u32), FolderRelink(u32), FolderTrash(u32, String),
+    VaultOpen, VaultAdd, ToggleMusicWin, MusicCmd(u8), MusicTop(bool), MusicAlpha(f32), MusicClose, MusicPlayer,
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +83,7 @@ fn head(t: &str) -> Mi { Mi { kind: 2, on: false, ..mi(t, Act::None) } }
 impl Mi {
     pub fn hint(mut self, h: &str) -> Mi { self.hint = h.into(); self }
     pub fn check(mut self, c: bool) -> Mi { self.check = c; self }
+    pub fn enabled(mut self, e: bool) -> Mi { self.on = e; self }
 }
 
 #[derive(Clone, Debug)]
@@ -1944,6 +1950,11 @@ impl App {
 
     pub fn on_move(&mut self, h: isize, x: i32, y: i32) {
         if self.layer_mouse(h, "move", 0) { return; }
+        if self.shelf_mouse(h, "move", 0, x, y) { return; }
+        if self.bin_mouse(h, "move", 0, x, y) { return; }
+        if self.note_mouse(h, "move", 0, x, y) { return; }
+        if self.folder_mouse(h, "move", 0, x, y) { return; }
+        if self.music_mouse(h, "move", 0, x, y) { return; }
         if !self.away() && self.tray_drag_move(h, x, y) { return; }
         if h == self.dock.surf.hwnd.0 as isize { crate::fx::warm(); return self.dock_move(x, y); }
         if self.is_isle(h) { return self.island_move(x, y); }
@@ -2092,6 +2103,11 @@ impl App {
 
     pub fn on_leave(&mut self, h: isize) {
         if self.layer_mouse(h, "leave", 0) { return; }
+        if self.shelf_mouse(h, "leave", 0, 0, 0) { return; }
+        if self.bin_mouse(h, "leave", 0, 0, 0) { return; }
+        if self.note_mouse(h, "leave", 0, 0, 0) { return; }
+        if self.folder_mouse(h, "leave", 0, 0, 0) { return; }
+        if self.music_mouse(h, "leave", 0, 0, 0) { return; }
         if self.is_isle(h) { return self.island_leave(); }
         if h == self.dock.surf.hwnd.0 as isize {
             // 撤掉承接条、提顶或跨窗口切换也会产生离开消息。贴边时由 T_LEAVE 继续跟踪。
@@ -2137,6 +2153,11 @@ impl App {
 
     pub fn on_down(&mut self, h: isize, b: u8, x: i32, y: i32) {
         if self.layer_mouse(h, "down", b) { return; }
+        if self.shelf_mouse(h, "down", b, x, y) { return; }
+        if self.bin_mouse(h, "down", b, x, y) { return; }
+        if self.note_mouse(h, "down", b, x, y) { return; }
+        if self.folder_mouse(h, "down", b, x, y) { return; }
+        if self.music_mouse(h, "down", b, x, y) { return; }
         if self.is_pop(h) {
             self.pop_now();
             // 直接上屏的面板四周那圈透明的留白也会接到鼠标：当作点在面板外面
@@ -2255,6 +2276,11 @@ impl App {
 
     pub fn on_up(&mut self, h: isize, b: u8, x: i32, y: i32) {
         if self.layer_mouse(h, "up", b) { return; }
+        if self.shelf_mouse(h, "up", b, x, y) { return; }
+        if self.bin_mouse(h, "up", b, x, y) { return; }
+        if self.note_mouse(h, "up", b, x, y) { return; }
+        if self.folder_mouse(h, "up", b, x, y) { return; }
+        if self.music_mouse(h, "up", b, x, y) { return; }
         if !self.away() && self.tray_drag_up(h, b, x, y) { return; }
         if h == self.dock.surf.hwnd.0 as isize { return self.dock_up(b, x, y); }
         if h == self.bar.surf.hwnd.0 as isize { return self.bar_up(b, x, y); }
@@ -2416,6 +2442,13 @@ impl App {
                 if matches!(*k, "icon" | "gap" | "dock_w" | "dock_h" | "margin" | "radius" | "mag_scale") {
                     self.relay_dock = true;
                     return self.row_soon(k);
+                }
+                if matches!(*k, "shelf_alpha" | "shelf_icon") {
+                    self.home(|a| { a.shelf_redraw(); a.note_draw_all(); a.folder_draw_all(); a.music_draw(); });
+                } else if *k == "explorer_alpha" {
+                    self.sync_explorer_glass();
+                } else if matches!(*k, "alpha" | "blur" | "edge" | "shadow" | "shadow_dist" | "shadow_angle" | "lens_power") {
+                    self.home(|a| { a.shelf_redraw(); a.note_draw_all(); a.folder_draw_all(); a.music_draw(); a.layer_redraw(); });
                 }
                 self.relay = true;
                 if k.starts_with("group_") || k.starts_with("apps_") {
@@ -2974,6 +3007,59 @@ impl App {
             }
             Act::Activate(h) => self.win_show(h),
             Act::LayerAlign(how) => self.layer_align(how),
+            Act::ShelfInk(c) => {
+                if c == u32::MAX { self.cfg.shelf_ink_auto = true; } else { self.cfg.shelf_ink_auto = false; self.cfg.shelf_ink = c; }
+                self.save_cfg();
+                self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.note_draw_all(); a.folder_draw_all(); a.music_draw(); });
+                self.draw_prefs();
+            }
+            Act::GlassTint(c) => {
+                if c == u32::MAX { self.cfg.glass_tint_auto = true; self.g.glass_tint = None; }
+                else { self.cfg.glass_tint_auto = false; self.cfg.glass_tint = c; self.g.glass_tint = Some(c); }
+                self.save_cfg();
+                self.home(|a| { a.layer_redraw(); a.shelf_redraw(); a.note_draw_all(); a.folder_draw_all(); a.music_draw(); });
+                self.sync_explorer_glass();
+                self.redraw_all();
+            }
+            Act::SetNum(k, v) => {
+                if let Some((x, lo, hi)) = self.cfg.num(k) { *x = v.clamp(lo, hi); }
+                self.save_cfg();
+                self.home(|a| { a.shelf_redraw(); a.note_draw_all(); a.folder_draw_all(); a.music_draw(); });
+                self.draw_prefs();
+            }
+            Act::ShelfRemove(g, item) => {
+                if let Some(grp) = self.cfg.groups.iter_mut().find(|x| x.name == g) { grp.items.retain(|x| x != &item); }
+                self.save_cfg();
+                self.home(|a| a.shelf_sync());
+            }
+            Act::ShelfMove(from, to, item) => {
+                if let Some(grp) = self.cfg.groups.iter_mut().find(|x| x.name == from) { grp.items.retain(|x| x != &item); }
+                if let Some(grp) = self.cfg.groups.iter_mut().find(|x| x.name == to) { if !grp.items.contains(&item) { grp.items.push(item); } }
+                self.save_cfg();
+                self.home(|a| a.shelf_sync());
+            }
+            Act::ShelfAlign(mode, anchor) => self.home(|a| a.shelf_align(mode, &anchor)),
+            Act::ShelfAutoClassify(rebuild) => self.home(|a| a.shelf_auto_classify(rebuild)),
+            Act::ShelfGroupNew => {
+                let n = self.cfg.groups.len() + 1;
+                self.cfg.groups.push(crate::config::Group { name: format!("分组 {n}"), items: vec![], fold: false });
+                self.save_cfg();
+                self.home(|a| a.shelf_sync());
+            }
+            Act::VaultOpen => self.island_open_vault(),
+            Act::VaultAdd => crate::vault::open_add_dialog(self.ctl, None, None),
+            Act::ToggleMusicWin => self.music_toggle(),
+            Act::MusicCmd(c) => { let c = c; self.bg(move || sys::media_cmd(c)); }
+            Act::MusicTop(top) => self.home(|a| a.music_set_top(top)),
+            Act::MusicAlpha(v) => self.home(|a| a.music_set_alpha(v)),
+            Act::MusicClose => self.music_close(),
+            Act::MusicPlayer => self.isle_player(),
+            a @ (Act::NoteNew | Act::NoteEdit(_) | Act::NoteQuote(_) | Act::NotePickMedia(_) | Act::NoteClearMedia(_) | Act::NoteFrameless(_) | Act::NoteResetRot(_) | Act::NoteResetScale(_) | Act::NoteTop(_, _) | Act::NoteDelete(_) | Act::NoteTint(_, _) | Act::NoteResetAlpha(_) | Act::NoteDraw(_) | Act::NoteClearStrokes(_)) => {
+                self.home(|app| { let _ = app.note_action(&a); });
+            }
+            a @ (Act::FolderNew | Act::FolderMount | Act::FolderSetRoot | Act::FolderRename(_) | Act::FolderColor(_, _) | Act::FolderRemove(_) | Act::FolderFold(_) | Act::FolderRefresh(_) | Act::FolderNewSub(_) | Act::FolderRelink(_) | Act::FolderTrash(_, _)) => {
+                self.home(|app| { let _ = app.folder_action(&a); });
+            }
             Act::End(n, v) => {
                 let left = crate::end::kill(&v);
                 if left > 0 {
@@ -3760,7 +3846,18 @@ pub fn dock_menu_items(cfg: &crate::config::Config, id: &str, multi: bool) -> Ve
         if !multi { mi(t!("menu.bar.show"), Act::Toggle("bar")).check(cfg.bar) } else { mi(t!("menu.bar.here"), Act::Screen(id.into(), false)).check(cfg.bar_on()) },
     ];
     if multi { v.push(mi(t!("menu.dock.here"), Act::Screen(id.into(), true)).check(cfg.dock_on())); }
-    v.extend([sep(), mi(t!("menu.settings"), Act::Settings), sep(), mi(t!("menu.quit"), Act::Quit)]);
+    v.extend([
+        sep(),
+        mi("桌面分类卡片框", Act::Toggle("shelf")).check(cfg.shelf),
+        mi("桌面便利贴", Act::Toggle("desk_note")).check(cfg.desk_note),
+        mi("桌面回收站", Act::Toggle("desk_bin")).check(cfg.desk_bin),
+        mi("独立音乐 / 歌词浮窗", Act::ToggleMusicWin),
+        mi("常用 / API 存档", Act::VaultOpen),
+        sep(),
+        mi(t!("menu.settings"), Act::Settings),
+        sep(),
+        mi(t!("menu.quit"), Act::Quit),
+    ]);
     v
 }
 

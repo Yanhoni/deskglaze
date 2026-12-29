@@ -1082,6 +1082,18 @@ impl App {
             r.note(t!("set.accent.note"));
             r.pick(t!("set.font"), "font", &[t!("set.font.system"), t!("set.font.yahei"), t!("set.font.dengxian"), t!("set.font.song"), t!("set.font.kai")]);
             r.switch(t!("set.desk.ink"), t!("set.desk.ink.sub"), self.cfg.desk_ink, Act::Toggle("desk_ink"));
+            let ink_cs: Vec<Option<u32>> = vec![
+                None,
+                Some(0x111116), Some(0xFFFFFF), Some(0x0A84FF), Some(0xFFD60A),
+                Some(0xFF453A), Some(0x30D158), Some(0xBF5AF2), Some(0xFF9F0A),
+            ];
+            r.dots("桌面文字颜色（第一项为自动适配壁纸）", &ink_cs, (!self.cfg.shelf_ink_auto).then_some(self.cfg.shelf_ink), |c| Act::ShelfInk(c.unwrap_or(u32::MAX)));
+            let tint_cs: Vec<Option<u32>> = vec![
+                None,
+                Some(0x121318), Some(0xF5F7FA), Some(0x182238), Some(0x2A7FFF),
+                Some(0xF46B9C), Some(0x9D6BFF), Some(0x22C55E), Some(0xF59E0B),
+            ];
+            r.dots("液态玻璃染色（第一项为自动）", &tint_cs, (!self.cfg.glass_tint_auto).then_some(self.cfg.glass_tint), |c| Act::GlassTint(c.unwrap_or(u32::MAX)));
             r.pick(t!("set.win.btn"), "win_btn", &["macOS", "Windows"]);
             r.head(t!("set.ui"));
             r.slide(t!("set.ui.scale"), "ui_scale", pc);
@@ -1114,6 +1126,18 @@ impl App {
         r.slide(t!("set.shadow.angle"), "shadow_angle", |v| format!("{v:.0}°"));
         r.note(t!("set.shadow.note"));
         r.pick(t!("set.pills"), "bar_pill", &[t!("set.pills.off"), t!("set.pills.zone"), t!("set.pills.module")]);
+        r.head("自定义桌面组件与资源管理器");
+        r.switch("桌面分类卡片框", "在桌面上用液态玻璃 4 列卡片展示应用分组", self.cfg.shelf, Act::Toggle("shelf"));
+        if self.cfg.shelf {
+            r.slide("分类框透明度", "shelf_alpha", pc);
+            r.slide("分类框图标大小", "shelf_icon", |v| format!("{v:.0} px"));
+        }
+        r.switch("桌面便利贴", "支持多张图文 / GIF / 手写便利贴，跟随全局液态玻璃", self.cfg.desk_note, Act::Toggle("desk_note"));
+        r.switch("桌面回收站浮件", "独立的 3D 玻璃回收站桌面图标", self.cfg.desk_bin, Act::Toggle("desk_bin"));
+        r.switch("资源管理器玻璃化", "零注入调整原生 Windows 资源管理器窗口效果", self.cfg.explorer_glass, Act::Toggle("explorer_glass"));
+        if self.cfg.explorer_glass {
+            r.slide("资源管理器透明度", "explorer_alpha", pc);
+        }
     }
 
     fn tab_layout(&self, r: &mut Rows) {
