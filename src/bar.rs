@@ -864,7 +864,18 @@ impl App {
         }
         // 移到别处再松开：取消
         if d.b != b || self.bar_hit(x, y).as_ref() != Some(&d.hit) { return; }
-        if let Hit::Tray(hw, u) = d.hit { self.tray_send(hw, u, b, tray::Phase::Up); } else { self.bar_click(b, x, y); }
+        if let Hit::Tray(hw, u) = d.hit {
+            let res = self.tray_send(hw, u, b, tray::Phase::Up);
+            if b == 1 && matches!(res, tray::SendRes::NoCallback | tray::SendRes::Denied) {
+                let m = self.tray_fallback_menu(hw, u, res == tray::SendRes::Denied);
+                if !m.is_empty() {
+                    let at = At::Below(self.bar.rect(&Hit::Tray(hw, u)).x);
+                    self.open(Kind::Menu(m), at);
+                }
+            }
+        } else {
+            self.bar_click(b, x, y);
+        }
     }
     /// 拖到一半鼠标被抢走（弹出了系统对话框、锁屏）：就地放下，不会一直粘在鼠标上
     pub fn bar_lost(&mut self) { if self.bar.hold.as_ref().is_some_and(|d| d.on) { self.bar_up(0, -1, -1); } }
@@ -1024,12 +1035,28 @@ impl App {
         unsafe { let _ = GetCursorPos(&mut p); }
         if let Some(i) = i { tray::hover(&i, what, p.x, p.y); }
     }
-    fn tray_send(&mut self, hw: isize, uid: u32, btn: u8, ph: tray::Phase) {
+    pub(crate) fn tray_open_fallback(&mut self, hw: isize, uid: u32) {
+        let i = tray::ICONS.lock().unwrap().iter().find(|i| i.hwnd == hw && i.uid == uid).cloned();
+        let Some(i) = i else { return };
+        if i.hotplug() {
+            tasks::launch(r"%SystemRoot%\System32\rundll32.exe", "shell32.dll,Control_RunDLL hotplug.dll");
+        } else if i.exe.to_lowercase().ends_with("\\securityhealthsystray.exe") {
+            tasks::launch("windowsdefender:", "");
+        } else if !i.exe.is_empty() {
+            match self.wins.iter().find(|w| w.exe.eq_ignore_ascii_case(&i.exe)).map(|w| w.hwnd) {
+                Some(h) => self.win_show(h),
+                None if i.aumid.contains('!') => tasks::launch(&format!("shell:AppsFolder\\{}", i.aumid), ""),
+                // 有的托盘程序只管图标，界面是另一个程序，再启动它没有用，还可能被它的自我保护拒绝（火绒就是）
+                None => tasks::open_tray_app(i.exe.clone()),
+            }
+        }
+    }
+    pub(crate) fn tray_send(&mut self, hw: isize, uid: u32, btn: u8, ph: tray::Phase) -> tray::SendRes {
         if btn == 1 { self.tray_at = Some(std::time::Instant::now()); crate::fx::hush(); }
         let i = tray::ICONS.lock().unwrap().iter().find(|i| i.hwnd == hw && i.uid == uid).cloned();
         let mut p = POINT::default();
         unsafe { let _ = GetCursorPos(&mut p); }
-        let Some(i) = i else { return };
+        let Some(i) = i else { return tray::SendRes::Failed };
         if i.cbmsg != 0 && btn == 0 && !matches!(ph, tray::Phase::Up) && self.genie_ok() && !crate::fx::prep_hwnd(hw) {
             if let Some(w) = crate::fx::visible_main(hw) {
                 let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
@@ -1051,20 +1078,23 @@ impl App {
         // 不知道点击发给谁：应用只在第一次登记时说明，我们启动得比它晚、请它重新登记又不理会，就无从得知。
         // 左键改成直接打开它：有窗口就切过去，没有就再启动一次（这类常驻程序再启动多半是把自己的窗口叫出来）
         if i.cbmsg == 0 {
-            if !matches!(ph, tray::Phase::Up) { return; }
-            if i.exe.to_lowercase().ends_with("\\securityhealthsystray.exe") {
-                if btn < 2 { tasks::launch("windowsdefender:", ""); }
-            } else if btn == 0 && !i.exe.is_empty() {
-                match self.wins.iter().find(|w| w.exe.eq_ignore_ascii_case(&i.exe)).map(|w| w.hwnd) {
-                    Some(h) => self.win_show(h),
-                    None if i.aumid.contains('!') => tasks::launch(&format!("shell:AppsFolder\\{}", i.aumid), ""),
-                    // 有的托盘程序只管图标，界面是另一个程序，再启动它没有用，还可能被它的自我保护拒绝（火绒就是）
-                    None => tasks::open_tray_app(i.exe.clone()),
-                }
+            if !matches!(ph, tray::Phase::Up) { return tray::SendRes::NoCallback; }
+            if i.hotplug() {
+                // 只收到图标更新、没有点击回调时，交给系统的安全删除硬件对话框。
+                if btn < 2 { tasks::launch(r"%SystemRoot%\System32\rundll32.exe", "shell32.dll,Control_RunDLL hotplug.dll"); }
+                return tray::SendRes::Ok;
             }
-            return;
+            if btn == 0 {
+                self.tray_open_fallback(hw, uid);
+                return tray::SendRes::Ok;
+            }
+            return tray::SendRes::NoCallback;
         }
-        tray::click(&i, btn, ph, p.x, p.y);
+        let res = tray::click(&i, btn, ph, p.x, p.y);
+        if res == tray::SendRes::Denied && btn == 0 && matches!(ph, tray::Phase::Up) && !i.exe.is_empty() {
+            self.tray_open_fallback(hw, uid);
+        }
+        res
     }
 
     pub fn tray_drag_start(&mut self, hwnd: isize, uid: u32, from: TrayFrom, cap: HWND, sx: i32, sy: i32) {
@@ -1357,7 +1387,9 @@ impl crate::config::Config {
         if tray::twin(i, all) || self.trays.iter().any(|t| t.0 == own) || self.tray_order.iter().any(|k| *k == own) { own } else { i.key() }
     }
 }
-pub fn shown(i: &tray::Icon) -> bool { !i.hidden && i.rev != 0 &&!i.exe.to_lowercase().ends_with("\\explorer.exe") }
+/// Explorer 的音量、网络等由控制中心代替，保留「安全删除硬件」入口。
+/// 快照会省去已缓存图标的像素，用 rev 判断有没有图。
+pub fn shown(i: &tray::Icon) -> bool { !i.hidden && i.rev != 0 && (!i.explorer() || i.hotplug()) }
 
 /// 任务按钮底部的进度条
 fn gauge(g: &Gfx, q: R, t: &tray::Task, apart: Option<&mut Vec<R>>) {

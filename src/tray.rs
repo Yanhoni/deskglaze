@@ -889,7 +889,7 @@ fn active_icon(i: &Icon, alive: bool) -> bool {
         && !i.exe.is_empty()
         && i.rev != 0
         && (!i.hidden || i.blink.is_some_and(|(t, _)| t.elapsed().as_secs() < 5))
-        && !i.exe.to_ascii_lowercase().ends_with("\\explorer.exe")
+        && !i.explorer()
 }
 fn active(i: &Icon) -> bool {
     active_icon(i, unsafe { IsWindow(Some(HWND(i.hwnd as _))) }.as_bool())
@@ -1206,7 +1206,21 @@ pub fn twin(i: &Icon, all: &[Icon]) -> bool { let k = i.key(); all.iter().filter
 /// 显示用的名字；同一程序有几个图标时带上编号，好分清是哪一个
 pub fn label(i: &Icon, all: &[Icon]) -> String { if twin(i, all) { format!("{}（{}）", i.name(), i.seat.n) } else { i.name() } }
 
+// Explorer 的「安全删除硬件并弹出媒体」。优先按 GUID 识别，Win10 工具栏补录时只有编号。
+const HOTPLUG_GUID: GUID = GUID::from_u128(0x7820ae78_23e3_4229_82c1_e41cb67d5b9c);
+const HOTPLUG_UID: u32 = 1226;
+
 impl Icon {
+    pub fn explorer(&self) -> bool {
+        self.exe.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+    }
+    pub fn hotplug(&self) -> bool {
+        self.guid.map_or(self.uid == HOTPLUG_UID, |g| g == HOTPLUG_GUID) && self.explorer()
+    }
+    // 漏收 NIM_SETVERSION 时，Explorer 的安全删除菜单仍按 v4 接收坐标和图标编号。
+    fn callback_version(&self) -> u32 {
+        if self.version == 0 && self.hotplug() { 4 } else { self.version }
+    }
     /// 应用给了一张图
     pub fn show(&mut self, p: (u32, Vec<u8>)) {
         if self.px.as_ref() == Some(&p) { return; }
@@ -1308,7 +1322,15 @@ fn record(d: &TrayData) -> bool {
             if lit && i.rev != 0 && (i.hidden || i.blank) && blink(&mut i.blink, Instant::now()) { ALERT.lock().unwrap().push(i.exe.clone()); }
         }
         2 => l.retain(|i| !same(i)),
-        4 => match l.iter_mut().find(|i| same(i)) { Some(i) => i.version = n.version, None => return false },
+        4 => {
+            if let Some(i) = l.iter_mut().find(|i| same(i)) {
+                i.version = n.version;
+            } else if let Some(i) = l.iter_mut().find(|i| i.hwnd == hwnd && i.uid == uid) {
+                i.version = n.version;
+            } else {
+                return false;
+            }
+        }
         _ => return false,
     }
     l.retain(live);
@@ -1712,11 +1734,15 @@ fn audit_buttons(ex: HWND) -> bool {
         }
         // 程序被强行结束后，它的图标还会留在工具栏上，直到鼠标划过
         let pid = crate::taskbar::pid_of(HWND(b.hwnd as _));
-        if pid == 0 || pid == me || pid == shell || known(b.hwnd, b.uid) { continue; }
+        if pid == 0 || pid == me || (pid == shell && b.uid != HOTPLUG_UID) || known(b.hwnd, b.uid) { continue; }
         let Some(exe) = crate::tasks::exe_of(pid).filter(|e| same_file(&b.exe, e)) else { continue };
         let key = (b.hwnd, b.uid, None);
-        let asked = OWED.lock().unwrap().iter().find(|x| x.0 == key).map(|x| x.1.elapsed());
-        match owe(asked) {
+        // 安全删除图标直接复用工具栏的回调，不向 Explorer 发送任务栏重建消息。
+        let action = if pid == shell { Owe::Adopt } else {
+            let asked = OWED.lock().unwrap().iter().find(|x| x.0 == key).map(|x| x.1.elapsed());
+            owe(asked)
+        };
+        match action {
             Owe::Adopt => {
                 let px = crate::gfx::hicon_pixels(HICON(b.hicon as _)).or_else(|| crate::tasks::shell_icon(&exe, 32));
                 take_in(Icon { hwnd: b.hwnd, uid: b.uid, cbmsg: b.cbmsg, version: b.version, hidden: b.hidden, tip: b.tip, ..Default::default() }, pid, &exe, px);
@@ -1879,38 +1905,58 @@ fn msgs(btn: u8, p: Phase, version: u32) -> Vec<u32> {
     if version < 3 { v.retain(|m| *m != WM_CONTEXTMENU && *m != NIN_SELECT); }
     v
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SendRes { Ok, NoCallback, Denied, Failed }
+
 /// 把点击交给应用，协议与系统任务栏一致。btn：0 左键 1 右键 2 中键
-pub fn click(i: &Icon, btn: u8, p: Phase, x: i32, y: i32) {
+pub fn click(i: &Icon, btn: u8, p: Phase, x: i32, y: i32) -> SendRes {
     let pid = crate::taskbar::pid_of(HWND(i.hwnd as _));
-    unsafe { let _ = AllowSetForegroundWindow(pid); }
+    unsafe { let _ = AllowSetForegroundWindow(ASFW_ANY); }
     // 有的应用按下就弹，有的松开才弹
     if btn < 2 { crate::flyout::watch(pid, (btn == 1).then_some((x, y))); }
-    tell(i, &msgs(btn, p, i.version), x, y);
+    tell(i, &msgs(btn, p, i.callback_version()), x, y)
 }
 /// 鼠标在图标上：移动、停留、离开。新消息浮窗靠它弹出和收起
 pub fn hover(i: &Icon, k: Hover, x: i32, y: i32) {
     match k {
-        Hover::Move => tell(i, &[WM_MOUSEMOVE], x, y),
-        Hover::Stay if i.version >= 4 => tell(i, &[WM_USER + 6], x, y),
-        Hover::Leave if i.version >= 4 => tell(i, &[WM_USER + 7], x, y),
+        Hover::Move => { let _ = tell(i, &[WM_MOUSEMOVE], x, y); }
+        Hover::Stay if i.callback_version() >= 4 => { let _ = tell(i, &[WM_USER + 6], x, y); }
+        Hover::Leave if i.callback_version() >= 4 => { let _ = tell(i, &[WM_USER + 7], x, y); }
         _ => {}
+    }
+}
+/// 单独请某个进程重新登记托盘图标（用于缺失回调信息的图标）
+pub fn nudge(pid: u32) {
+    if pid == 0 { return; }
+    for (p, h) in askable() {
+        if p == pid {
+            unsafe { let _ = SendNotifyMessageW(HWND(h as _), created(), WPARAM(0), LPARAM(0)); }
+        }
     }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hover { Move, Stay, Leave }
-fn tell(i: &Icon, v: &[u32], x: i32, y: i32) {
-    if i.cbmsg == 0 { return; }
+fn tell(i: &Icon, v: &[u32], x: i32, y: i32) -> SendRes {
+    if i.cbmsg == 0 { return SendRes::NoCallback; }
+    let mut failed = false;
     unsafe {
         let h = HWND(i.hwnd as _);
+        let v4 = i.callback_version() >= 4;
         for &m in v {
-            let (w, l) = if i.version >= 4 {
+            let (w, l) = if v4 {
                 ((x as u16 as usize) | ((y as u16 as usize) << 16), (m as usize | ((i.uid as usize & 0xFFFF) << 16)) as isize)
             } else {
                 (i.uid as usize, m as isize)
             };
-            let _ = PostMessageW(Some(h), i.cbmsg, WPARAM(w), LPARAM(l));
+            if let Err(e) = PostMessageW(Some(h), i.cbmsg, WPARAM(w), LPARAM(l)) {
+                if e.code() == windows::core::HRESULT::from_win32(ERROR_ACCESS_DENIED.0) || GetLastError() == ERROR_ACCESS_DENIED {
+                    return SendRes::Denied;
+                }
+                failed = true;
+            }
         }
     }
+    if failed { SendRes::Failed } else { SendRes::Ok }
 }
 
 #[cfg(test)]
@@ -1933,6 +1979,39 @@ mod tests {
         assert_eq!((m.who, m.n), (b, 1));
     }
     use super::*;
+    #[test]
+    fn hotplug_tray_visibility() {
+        let hotplug = Icon {
+            exe: r"C:\Windows\EXPLORER.EXE".into(), uid: 1226, rev: 1,
+            guid: Some(GUID::from_u128(0x7820ae78_23e3_4229_82c1_e41cb67d5b9c)), ..Default::default()
+        };
+        let other = Some(GUID::from_u128(0x7820ae75_23e3_4229_82c1_e41cb67d5b9c));
+        let icons = [
+            Icon { guid: other, uid: 1225, ..hotplug.clone() },
+            hotplug.clone(),
+            Icon { guid: other, ..hotplug.clone() },
+            Icon { hidden: true, ..hotplug.clone() },
+            Icon { rev: 0, ..hotplug.clone() },
+        ];
+        let mut c = crate::config::Config::default();
+        assert_eq!(c.tray_view(&icons), (vec![1], vec![]));
+        c.set_tray_keep("explorer.exe", false);
+        assert_eq!(c.tray_view(&icons), (vec![], vec![1]));
+        assert!(crate::bar::shown(&Icon { guid: None, ..hotplug.clone() }));
+        assert!(crate::bar::shown(&Icon { uid: 0, ..hotplug.clone() }));
+        assert!(!crate::bar::shown(&Icon { uid: 1225, guid: None, ..hotplug.clone() }));
+        assert!(!active_icon(&hotplug, true));
+    }
+    #[test]
+    fn hotplug_context_menu_without_version() {
+        let i = Icon { exe: r"C:\Windows\explorer.exe".into(), uid: HOTPLUG_UID, cbmsg: 1226, ..Default::default() };
+        assert_eq!(i.callback_version(), 4);
+        assert_eq!(msgs(1, Phase::Up, i.callback_version()), [WM_RBUTTONUP, WM_CONTEXTMENU]);
+        assert_eq!(Icon { version: 3, ..i.clone() }.callback_version(), 3);
+        let app = Icon { exe: r"C:\app.exe".into(), ..i };
+        assert_eq!(app.callback_version(), 0);
+        assert_eq!(msgs(1, Phase::Up, app.callback_version()), [WM_RBUTTONUP]);
+    }
     /// 用到全局图标表的测试不能同时跑
     static ONE: Mutex<()> = Mutex::new(());
     #[test]
@@ -2443,6 +2522,39 @@ mod tests {
 #[cfg(test)]
 mod task_tests {
     use super::*;
+    #[test]
+    fn hotplug_tray_visibility() {
+        let hotplug = Icon {
+            exe: r"C:\Windows\EXPLORER.EXE".into(), uid: 1226, rev: 1,
+            guid: Some(GUID::from_u128(0x7820ae78_23e3_4229_82c1_e41cb67d5b9c)), ..Default::default()
+        };
+        let other = Some(GUID::from_u128(0x7820ae75_23e3_4229_82c1_e41cb67d5b9c));
+        let icons = [
+            Icon { guid: other, uid: 1225, ..hotplug.clone() },
+            hotplug.clone(),
+            Icon { guid: other, ..hotplug.clone() },
+            Icon { hidden: true, ..hotplug.clone() },
+            Icon { rev: 0, ..hotplug.clone() },
+        ];
+        let mut c = crate::config::Config::default();
+        assert_eq!(c.tray_view(&icons), (vec![1], vec![]));
+        c.set_tray_keep("explorer.exe", false);
+        assert_eq!(c.tray_view(&icons), (vec![], vec![1]));
+        assert!(crate::bar::shown(&Icon { guid: None, ..hotplug.clone() }));
+        assert!(crate::bar::shown(&Icon { uid: 0, ..hotplug.clone() }));
+        assert!(!crate::bar::shown(&Icon { uid: 1225, guid: None, ..hotplug.clone() }));
+        assert!(!active_icon(&hotplug, true));
+    }
+    #[test]
+    fn hotplug_context_menu_without_version() {
+        let i = Icon { exe: r"C:\Windows\explorer.exe".into(), uid: HOTPLUG_UID, cbmsg: 1226, ..Default::default() };
+        assert_eq!(i.callback_version(), 4);
+        assert_eq!(msgs(1, Phase::Up, i.callback_version()), [WM_RBUTTONUP, WM_CONTEXTMENU]);
+        assert_eq!(Icon { version: 3, ..i.clone() }.callback_version(), 3);
+        let app = Icon { exe: r"C:\app.exe".into(), ..i };
+        assert_eq!(app.callback_version(), 0);
+        assert_eq!(msgs(1, Phase::Up, app.callback_version()), [WM_RBUTTONUP]);
+    }
 
     #[test]
     fn unknown_progress_moves_inside_the_track() {

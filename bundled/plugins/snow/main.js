@@ -24,7 +24,6 @@ function survey() {
   if (space.dock?.pos === 0) tops.push({ id: 'dock', ...space.dock });
   else if (space.dock) tops.push({ id: 'side', ...space.dock, bare: true });
   if (space.island?.open) tops.push({ id: 'island', ...space.island, y: top, bare: true });
-  for (const w of space.windows ?? []) tops.push({ ...w, id: `w${w.id}`, y: Math.max(top, w.y) });
   sky = Array.from({ length: n }, (_, i) => {
     // 沾到一点边也算，雪花不会蹭到窗口侧面
     const x = i * BIN;
@@ -114,7 +113,7 @@ function paint() {
       const a0 = f.at + f.y / 60, r = f.r * 1.45;
       for (let k = 0; k < 3; k++) { const a = a0 + (k * Math.PI) / 3, c = Math.cos(a) * r, d = Math.sin(a) * r; draw.push(`line ${n1(x - c)} ${n1(y - d)} ${n1(x + c)} ${n1(y + d)} 1.3 #FFFFFF`); }
     }
-    put(s.name, { x: s.x, y: s.y, w: s.w, h: s.h, hit: false, draw: draw.slice(0, 480) });
+    put(s.name, { x: s.x, y: s.y, w: s.w, h: s.h, hit: false, level: 'desktop', draw: draw.slice(0, 480) });
   }
 }
 /** 积雪变得慢，一秒画两次就够 */
@@ -136,7 +135,7 @@ function heap() {
       draw.push(`rect ${n1(i * BIN - 2)} ${n1(H - d)} ${BIN + 4} ${n1(d + 1.5)} ${n1(Math.min(d, 5))} #FFFFFF`);
     }
     if (!draw.length) { live.delete(name); continue; }
-    put(name, { x: p.x, y: p.y - H, w: p.w, h: H + 2, hit: false, near: 6, draw });
+    put(name, { x: p.x, y: p.y - H, w: p.w, h: H + 2, hit: false, level: 'desktop', near: 6, draw });
   }
   for (const name of [...used]) if (name.startsWith('on ') && !live.has(name)) put(name, null);
 }

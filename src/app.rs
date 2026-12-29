@@ -2467,7 +2467,10 @@ impl App {
                 self.wall_lum_tick();
             }
             Ev::Timer(T_DESK) => { self.untimer(T_DESK); crate::desk::settle(); }
-            Ev::Timer(T_TRAY_MENU) => self.home(|a| a.tray_menu_tick()),
+            Ev::Timer(T_TRAY_MENU) => {
+                self.on_pop(|a| a.tray_menu_tick());
+                if self.tray_menu.is_none() { self.untimer(T_TRAY_MENU); }
+            }
             Ev::Timer(T_TRAY_OPEN) => { self.untimer(T_TRAY_OPEN); self.home(|a| a.tray_drag_open_pop()); }
             Ev::Timer(T_APPS_TIP) => { self.untimer(T_APPS_TIP); self.on_pop(|a| a.apps_tip_fire()); }
             Ev::Timer(T_MENU_SUB) => {

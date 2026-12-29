@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum K { Apps, App, Sep, Bin, Plug, Prefs, /** 没有顶栏时放在 Dock 上的托盘 */ Tray, /** 资源与后台监视 */ Mon, /** 几个图标叠成的一组，成员在 kids 里 */ Group }
+pub enum K { Apps, App, Sep, Bin, Plug, Prefs, /** 没有顶栏时放在 Dock 上的控制中心（音频输出/输入） */ Ctl, /** 没有顶栏时放在 Dock 上的托盘 */ Tray, /** 资源与后台监视 */ Mon, /** 几个图标叠成的一组，成员在 kids 里 */ Group }
 
 #[derive(Clone, Debug)]
 pub struct Item { pub k: K, pub key: String, pub name: String, pub target: String, pub args: String, pub icon: String, pub pinned: bool, pub wins: Vec<isize>, pub exe: String, pub aumid: String, pub tray: bool, /** 属于哪个分组，空的是单独一个 */ pub group: String, pub kids: Vec<Item> }
@@ -410,7 +410,7 @@ impl Dock {
         let h = self.dim().1;
         self.keys.iter().zip(&self.rects).filter_map(|(k, r)| {
             let it = self.items.iter().find(|i| i.key == *k)?;
-            let what = match it.k { K::App => "app", K::Group => "group", K::Apps => "apps", K::Bin => "bin", K::Prefs => "settings", K::Tray => "tray", K::Mon => "monitor", K::Plug => "plugin", K::Sep => return None };
+            let what = match it.k { K::App => "app", K::Group => "group", K::Apps => "apps", K::Bin => "bin", K::Prefs => "settings", K::Ctl => "control", K::Tray => "tray", K::Mon => "monitor", K::Plug => "plugin", K::Sep => return None };
             Some((it, what, Self::out(self.pos, h, *r)))
         }).collect()
     }
@@ -711,6 +711,7 @@ impl App {
         self.dock.tray_count = tray::snap(|_| true).iter().filter(|i| crate::bar::shown(i)).count();
         if self.dock_fill() {
             let mut w: Vec<Item> = self.fill_plugs().into_iter().map(|i| &self.plugins.list[i]).map(|p| Item { target: p.id.clone(), ..mk(K::Plug, &p.name, &format!("{FILL}{}", p.id)) }).collect();
+            w.push(mk(K::Ctl, "控制中心与音频", "#ctl"));
             if self.cfg.tray_host && self.cfg.in_zones("tray") { w.push(mk(K::Tray, "系统托盘 (^)", "#tray")); }
             w.push(mk(K::Mon, "资源与后台监视", "#mon"));
             if !w.is_empty() { if !v.is_empty() { v.push(mk(K::Sep, "", "#sep4")); } v.extend(w); }
@@ -953,7 +954,7 @@ impl App {
         let (ox, oy) = (self.dock.surf.x - self.screen.left, self.dock.surf.y - self.screen.top);
         let Dock { surf, items, bounce, pokes, drag, cover, go, gone, faces, tip: last_tip, flow, over_win, tray_count, .. } = &mut self.dock;
         let tray_count = *tray_count;
-        let (wins, flash, fg_win) = (&self.wins, &self.flash, self.fg);
+        let (wins, flash, fg_win, vol) = (&self.wins, &self.flash, self.fg, self.st.vol);
         // 正在滑动、拖动时反正每帧都重画，直接画在 Dock 上
         let still = slide == 0.0 && held.is_none() && !*flow && drag.as_ref().is_none_or(|d| !d.on);
         let apart = self.busy && still;
@@ -1036,6 +1037,7 @@ impl App {
                 if let (K::Apps | K::Prefs, Some(b)) = (it.k, &imgs[i]) { g.image(b, r, op); }
                 else if it.k == K::Apps { apps_icon(g, r); }
                 else if it.k == K::Prefs { prefs_icon(g, r); }
+                else if it.k == K::Ctl { ctl_icon(g, r, vol); }
                 else if it.k == K::Tray { tray_icon(g, r, tray_count); }
                 else if it.k == K::Mon { mon_icon(g, r); }
                 else if let Some(v) = minis.get(&i) { tile(g, r, v, op); }
@@ -1339,7 +1341,7 @@ impl App {
             self.dock.hover_mute = Some((self.dock.items[i].key.clone(), cursor_pt()));
         }
         // 按下时面板就会收起；记住它属于谁，松开时不要又打开
-        self.pressed = match &self.pop { Some(Popup { kind: Kind::Apps, .. }) => "#apps".into(), Some(Popup { kind: Kind::Menu(_) | Kind::Monitor | Kind::Tray | Kind::Panel(_) | Kind::Fan(_), .. }) => self.pop_from.clone(), _ => String::new() };
+        self.pressed = match &self.pop { Some(Popup { kind: Kind::Apps, .. }) => "#apps".into(), Some(Popup { kind: Kind::Menu(_) | Kind::Control | Kind::Monitor | Kind::Tray | Kind::Panel(_) | Kind::Fan(_), .. }) => self.pop_from.clone(), _ => String::new() };
         if i.is_some() && self.pop.is_some() { self.take_front(); }
         if !matches!(self.pop, Some(Popup { kind: Kind::Preview(_), .. })) || b == 1 { self.close_pop(); }
         if b == 0 {
@@ -1475,7 +1477,8 @@ impl App {
     }
     /// 托盘图标。启用了图标包时，应用平时的那张换成和 Dock 上一样的
     pub fn tray_pic(&self, i: &crate::tray::Icon) -> Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap> {
-        let own = if self.arts.is_empty() || !i.wont.plain(std::time::Instant::now()) { None } else { self.art(&[&i.exe], || {
+        // 安全删除硬件由 Explorer 托管，不能替换成文件夹图标。
+        let own = if self.arts.is_empty() || i.hotplug() || !i.wont.plain(std::time::Instant::now()) { None } else { self.art(&[&i.exe], || {
             // 和 Item::names 一样，不照 java、python 找
             let exe = if tasks::host(&i.exe).is_some() { String::new() } else { crate::iconset::prog(&i.exe) };
             vec![exe, i.aumid.clone()]
@@ -1529,7 +1532,8 @@ impl App {
     pub fn dock_click(&mut self, i: usize) {
         let it = self.dock.items[i].clone();
         match it.k {
-            K::Apps | K::Plug | K::Tray | K::Mon if self.pressed == it.key => {}
+            K::Apps | K::Plug | K::Ctl | K::Tray | K::Mon if self.pressed == it.key => {}
+            K::Ctl => { let at = self.above(i); self.open_control(at); self.pop_from = it.key; }
             K::Tray => { let at = self.above(i); self.toggle(Kind::Tray, at); self.pop_from = it.key; }
             K::Mon => { let at = self.above(i); self.open_monitor(at); self.pop_from = it.key; }
             K::Apps => { let at = self.above(i); self.toggle(Kind::Apps, at); }
@@ -1764,6 +1768,21 @@ pub fn tile(g: &Gfx, r: R, pics: &[Option<windows::Win32::Graphics::Direct2D::ID
 pub fn can_pin(f: &str) -> bool { is_app(f) || f.to_lowercase().ends_with(".url") || std::path::Path::new(f).is_dir() }
 
 /// Dock 小组件：封面 / 环形进度 / 图标加文字 / 大字加小字
+/// 控制中心与音频图标：Apple 风格毛玻璃圆角方块 + 音量图标 + 状态点
+pub fn ctl_icon(g: &Gfx, r: R, vol: Option<(f32, bool)>) {
+    let q = r.inset(r.w * 0.06);
+    let rad = q.w * 0.23;
+    let base = if g.dark { rgba(0x2C313A, 0.94) } else { rgba(0xECF1F8, 0.96) };
+    g.fill(q, rad, base);
+    g.fill(R::new(q.x, q.y, q.w, q.h * 0.48), rad, if g.dark { rgba(0xFFFFFF, 0.09) } else { rgba(0xFFFFFF, 0.65) });
+    g.stroke(q.inset(0.4), rad, if g.dark { rgba(0xFFFFFF, 0.20) } else { rgba(0x000000, 0.10) }, 0.8);
+    let muted = vol.is_some_and(|(_, m)| m);
+    let ic_col = if muted { rgba(0xFF453A, 0.96) } else if g.dark { rgba(0xF5F5F7, 1.0) } else { rgba(0x1D1D1F, 0.92) };
+    g.glyph(crate::bar::vol_glyph(vol), q, q.h * 0.44, ic_col);
+    let dot_r = (q.w * 0.085).clamp(2.5, 4.5);
+    g.circle(q.x + q.w - dot_r * 2.1, q.y + dot_r * 2.1, dot_r, if muted { rgba(0xFF453A, 0.95) } else { g.accent });
+}
+
 /// 系统托盘图标：苹果风格浅/深毛玻璃方块 + 向上展开箭头 + 实时数量角标
 pub fn tray_icon(g: &Gfx, r: R, count: usize) {
     let q = r.inset(r.w * 0.06);

@@ -110,28 +110,46 @@ impl IAudioEndpointVolumeCallback_Impl for VolCb_Impl {
 #[implement(IMMNotificationClient)]
 struct DevCb(isize);
 impl IMMNotificationClient_Impl for DevCb_Impl {
-    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> { OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed); Ok(()) }
-    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> { OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed); Ok(()) }
-    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> { OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed); Ok(()) }
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        INS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        INS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        INS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
     fn OnDefaultDeviceChanged(&self, _: EDataFlow, r: ERole, _: &PCWSTR) -> windows::core::Result<()> {
         OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        INS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
         if r == eConsole { unsafe { let _ = PostMessageW(Some(HWND(self.0 as _)), crate::WM_NOTE, WPARAM(crate::NOTE_AUDIODEV), LPARAM(0)); } }
         Ok(())
     }
-    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> { OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed); Ok(()) }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+        OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        INS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 /// 声音设备变过了，记下的清单要重新问
 static OUTS_OLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static INS_OLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 type Outs = Vec<(String, String, bool)>;
-pub struct Audio { /** 记下的输出设备：控制中心每一帧都要用 */ outs: std::cell::RefCell<Outs>, en: IMMDeviceEnumerator, ep: Option<IAudioEndpointVolume>, meter: std::cell::OnceCell<Option<IAudioMeterInformation>>, cb: IAudioEndpointVolumeCallback, _dev: IMMNotificationClient }
+pub struct Audio { /** 记下的输出设备：控制中心每一帧都要用 */ outs: std::cell::RefCell<Outs>, /** 记下的输入（麦克风）设备 */ ins: std::cell::RefCell<Outs>, en: IMMDeviceEnumerator, ep: Option<IAudioEndpointVolume>, meter: std::cell::OnceCell<Option<IAudioMeterInformation>>, cb: IAudioEndpointVolumeCallback, _dev: IMMNotificationClient }
 
 impl Audio {
     pub fn new(ui: HWND) -> Option<Audio> {
         let en = enumerator()?;
         let dev: IMMNotificationClient = DevCb(ui.0 as isize).into();
         unsafe { let _ = en.RegisterEndpointNotificationCallback(&dev); }
-        let mut a = Audio { outs: Default::default(), en, ep: None, meter: Default::default(), cb: VolCb(ui.0 as isize).into(), _dev: dev };
+        let mut a = Audio { outs: Default::default(), ins: Default::default(), en, ep: None, meter: Default::default(), cb: VolCb(ui.0 as isize).into(), _dev: dev };
         a.rebind();
         Some(a)
     }
@@ -166,15 +184,20 @@ impl Audio {
     }
     /// 输出设备：(id, 名称, 是否默认)。设备有变化才重新问系统
     pub fn outputs(&self) -> Outs {
-        if OUTS_OLD.swap(false, std::sync::atomic::Ordering::Relaxed) || self.outs.borrow().is_empty() { *self.outs.borrow_mut() = self.ask_outputs(); }
+        if OUTS_OLD.swap(false, std::sync::atomic::Ordering::Relaxed) || self.outs.borrow().is_empty() { *self.outs.borrow_mut() = self.ask_endpoints(eRender); }
         self.outs.borrow().clone()
     }
-    fn ask_outputs(&self) -> Outs {
+    /// 输入（麦克风）设备：(id, 名称, 是否默认)。设备有变化才重新问系统
+    pub fn inputs(&self) -> Outs {
+        if INS_OLD.swap(false, std::sync::atomic::Ordering::Relaxed) || self.ins.borrow().is_empty() { *self.ins.borrow_mut() = self.ask_endpoints(eCapture); }
+        self.ins.borrow().clone()
+    }
+    fn ask_endpoints(&self, flow: EDataFlow) -> Outs {
         let mut v = vec![];
         unsafe {
             let id = |d: &IMMDevice| d.GetId().ok().map(|p| { let s = p.to_string().unwrap_or_default(); CoTaskMemFree(Some(p.0 as _)); s });
-            let cur = self.en.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|d| id(&d));
-            let Ok(c) = self.en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return v };
+            let cur = self.en.GetDefaultAudioEndpoint(flow, eConsole).ok().and_then(|d| id(&d));
+            let Ok(c) = self.en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else { return v };
             for i in 0..c.GetCount().unwrap_or(0) {
                 let Ok(d) = c.Item(i) else { continue };
                 let name = d.OpenPropertyStore(STGM_READ).and_then(|p| p.GetValue(&DEVICE_NAME)).ok().and_then(|p| {
@@ -212,17 +235,24 @@ pub fn mic_mute(set: Option<bool>) -> Option<bool> {
 pub static MIC_OURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 返回有没有真的还原
 pub fn mic_restore() -> bool { MIC_OURS.swap(false, std::sync::atomic::Ordering::Relaxed) && mic_mute(Some(false)) == Some(false) }
-/// 返回系统是否接受
+/// 返回系统是否接受（同时用于输出设备与输入/麦克风设备）
 pub fn set_output(id: &str) -> bool {
     const CLSID: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
     unsafe {
         if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&CLSID, None, CLSCTX_ALL) {
             let s = HSTRING::from(id);
-            return [eConsole, eMultimedia, eCommunications].map(|r| p.set_default(PCWSTR(s.as_ptr()), r).is_ok())[0];
+            let ok = [eConsole, eMultimedia, eCommunications].map(|r| p.set_default(PCWSTR(s.as_ptr()), r).is_ok())[0];
+            if ok {
+                OUTS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+                INS_OLD.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return ok;
         }
     }
     false
 }
+/// 切换默认输入（麦克风）设备
+pub fn set_input(id: &str) -> bool { set_output(id) }
 
 // ---------- 亮度（内置屏） ----------
 
