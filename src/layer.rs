@@ -175,15 +175,21 @@ const PICKED: u64 = 30;
 fn close(a: (f32, f32), b: (f32, f32), d: f32) -> bool { (a.0 - b.0).abs() <= d && (a.1 - b.1).abs() <= d }
 /// 一个方向上的吸附：v 是起点，n 是长度，at 是能对上的位置
 fn pull(v: f32, at: impl Iterator<Item = f32>) -> f32 { at.min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs())).filter(|a| (a - v).abs() <= PULL).unwrap_or(v) }
-/// 拖到 at 时吸附到哪里：和旁边的图层对齐边，或者隔一条空隙并排
-fn snap(at: (f32, f32), (w, h): (f32, f32), peers: &[R]) -> (f32, f32) {
-    // 并排只看真的在旁边的，不在同一排、同一列的不算
-    let beside = |a: f32, n: f32, b: f32, m: f32| a < b + m + PULL && b < a + n + PULL;
-    let one = |v: f32, n: f32, b: f32, m: f32, side: bool| [Some(b), Some(b + m - n), side.then_some(b + m + SPACE), side.then_some(b - n - SPACE)].into_iter().flatten().collect::<Vec<_>>().into_iter().filter(move |x| (x - v).abs() <= PULL);
-    (
-        pull(at.0, peers.iter().flat_map(|p| one(at.0, w, p.x, p.w, beside(at.1, h, p.y, p.h)))),
-        pull(at.1, peers.iter().flat_map(|p| one(at.1, h, p.y, p.h, beside(at.0, w, p.x, p.w)))),
-    )
+/// 拖到 at 时吸附到哪里：和旁边的图层对齐边，或者隔一条空隙并排（指定吸附半径）
+fn snap_with_pull(at: (f32, f32), (w, h): (f32, f32), peers: &[R], pull_d: f32) -> (f32, f32) {
+    let beside = |a: f32, n: f32, b: f32, m: f32| a < b + m + pull_d && b < a + n + pull_d;
+    let one = |v: f32, n: f32, b: f32, m: f32, side: bool| {
+        [Some(b), Some(b + m - n), side.then_some(b + m + SPACE), side.then_some(b - n - SPACE)]
+            .into_iter().flatten().collect::<Vec<_>>().into_iter().filter(move |x| (x - v).abs() <= pull_d)
+    };
+    let pick = |v: f32, it: std::vec::IntoIter<f32>| it.min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs())).unwrap_or(v);
+    let xs: Vec<f32> = peers.iter().flat_map(|p| one(at.0, w, p.x, p.w, beside(at.1, h, p.y, p.h))).collect();
+    let ys: Vec<f32> = peers.iter().flat_map(|p| one(at.1, h, p.y, p.h, beside(at.0, w, p.x, p.w))).collect();
+    (pick(at.0, xs.into_iter()), pick(at.1, ys.into_iter()))
+}
+#[cfg(test)]
+fn snap(at: (f32, f32), size: (f32, f32), peers: &[R]) -> (f32, f32) {
+    snap_with_pull(at, size, peers, PULL)
 }
 /// 一起对齐：1 左 2 右 3 上 4 下 5 竖着等距 6 横着等距。返回每块的新位置
 fn align(v: &[R], how: u8) -> Vec<(f32, f32)> {
@@ -264,7 +270,9 @@ impl App {
             l.fit(&self.g, p.scale);
             l.surf.follow();
             // 开关了插槽插件、顶栏换了高度，或者显示器挪了地方
-            if l.surf.shown.get() && (l.surf.h != l.high(p.scale, self.layer_tall(&p)) || (l.surf.x, l.surf.y) != p.pos(l.at)) { l.dirty = true; }
+            let pad_px = if l.glass.is_some() { (24.0 * p.scale).round() as i32 } else { 0 };
+            let (px, py) = p.pos(l.at);
+            if l.surf.shown.get() && (l.surf.h != l.high(p.scale, self.layer_tall(&p)) + pad_px * 2 || (l.surf.x, l.surf.y) != (px - pad_px, py - pad_px)) { l.dirty = true; }
             if rested(&mut l.hid, l.surf.shown.get(), Instant::now()) { l.rest(); }
         }
         self.layers = v;
@@ -459,7 +467,11 @@ impl App {
             // 正被拖着走：Windows 10 上先去掉玻璃再动，松手恢复
             if l.down && l.at != at && l.surf.lift(true) { l.dirty = true; }
             // 只是挪动就不重画
-            if !l.dirty && l.at != at { let (x, y) = to.pos(l.at); l.surf.shift(x, y); }
+            if !l.dirty && l.at != at {
+                let (x, y) = to.pos(l.at);
+                let pad_px = if l.glass.is_some() { (24.0 * to.scale).round() as i32 } else { 0 };
+                l.surf.shift(x - pad_px, y - pad_px);
+            }
         }
         self.layer_draw();
     }
@@ -517,30 +529,19 @@ impl App {
             let wait = Cell::new(false);
             for (f, n) in canvas::pics(&l.draw, 1.0, s) { if pic(f, n).is_none() { wait.set(true); } }
             if wait.get() && l.surf.shown.get() { continue; }
-            l.surf.place(x, y, size.0, size.1);
-            let (full, look) = (R::new(0.0, 0.0, l.size.0, l.size.1), (self.cfg.style, self.cfg.alpha));
+            let pad = if l.glass.is_some() { 24.0 } else { 0.0 };
+            let pad_px = (pad * s).round() as i32;
+            l.surf.place(x - pad_px, y - pad_px, size.0 + pad_px * 2, size.1 + pad_px * 2);
+            let layer_alpha = if l.deep { self.cfg.shelf_alpha } else { self.cfg.alpha };
+            let (full, look) = (R::new(pad, pad, l.size.0, l.size.1), (self.cfg.style, layer_alpha));
             let glass = l.glass.map(|r| r.min(full.w.min(full.h) / 2.0));
             if let Some(r) = glass {
                 l.surf.liquid.set(look.0 == crate::config::LIQUID);
                 l.surf.glass((look.0 < crate::config::CLEAR).then_some(full), r, self.cfg.blur);
             }
-            // 小组件的文字跟着它背后的壁纸变深浅（兼顾手动字色与动态壁纸）；自己写死了颜色的不受影响
-            let desk_c = if l.deep && (!self.cfg.shelf_ink_auto || self.cfg.desk_ink) {
-                Some(self.desktop_ink(if glass.is_none() { 0.0 } else { look.1 }, None))
-            } else if l.deep && self.cfg.shelf_ink_auto {
-                crate::wall::live_lum().map(|_| self.desktop_ink(if glass.is_none() { 0.0 } else { look.1 }, None))
-            } else { None };
-            let ink = if desk_c.is_some() { 0 } else if l.deep && self.cfg.desk_ink {
-                crate::wall::pick(mon);
-                let b = |v: i32, n: i32, a: i32, m: i32| ((v - a) as f32 / m.max(1) as f32, (v + n - a) as f32 / m.max(1) as f32);
-                let ((x0, x1), (y0, y1)) = (b(x, l.surf.w, q.left, q.right - q.left), b(y, l.surf.h, q.top, q.bottom - q.top));
-                crate::wall::get().and_then(|w| w.shade([x0, y0, x1, y1])).map_or(0, |v| {
-                    let t = self.g.tint(look.0, look.1);
-                    // 拖动时底板不透明，字要按底板的颜色来
-                    let a = if glass.is_none() { 0.0 } else if l.surf.lifted() { 1.0 } else { t.a.clamp(0.0, 1.0) };
-                    if v * (1.0 - a) + crate::wall::lum(t.b, t.g, t.r) * a > 0.55 { 2 } else { 1 }
-                })
-            } else { 0 };
+            // 桌面小组件统一跟随全局桌面文字色/动态壁纸自适应；与分组卡片框完全一致
+            let desk_c = (l.deep || l.glass.is_some()).then(|| self.desktop_ink(if glass.is_none() { 0.0 } else { look.1 }, l.surf.live_lum()));
+            let ink = 0;
             let pick = l.pick.is_some() || l.selected;
             l.surf.draw(&self.g, |g| {
                 if let Some(r) = glass { g.plate(full, r, look); }
@@ -646,7 +647,7 @@ impl App {
         // 吸附时把鼠标说得偏一点：插件照着它算出来的就是吸附后的位置，存下来的也是
         let (x, y) = if peers.is_empty() { (x, y) } else {
             let to = (l.from.0 + x - l.grab.0, l.from.1 + y - l.grab.1);
-            let at = snap(to, l.size, &peers);
+            let at = snap_with_pull(to, l.size, &peers, 22.0);
             (x + at.0 - to.0, y + at.1 - to.1)
         };
         let mut say = what;
@@ -715,8 +716,9 @@ impl App {
         l.off = (l.off.0 + to.0 - l.at.0, l.off.1 + to.1 - l.at.1);
         (l.at, l.place, l.dirty) = (to, Some(to), true);
         let (px, py) = p.pos(to);
-        let (pw, ph) = ((l.size.0 * p.scale).round() as i32, (l.size.1 * p.scale).round() as i32);
-        l.surf.place(px, py, pw, ph);
+        let pad_px = if l.glass.is_some() { (24.0 * p.scale).round() as i32 } else { 0 };
+        let (pw, ph) = ((l.size.0 * p.scale).round() as i32 + pad_px * 2, (l.size.1 * p.scale).round() as i32 + pad_px * 2);
+        l.surf.place(px - pad_px, py - pad_px, pw, ph);
         let (plug, name) = (l.plug.clone(), l.name.clone());
         self.plugins.layer_event(&plug, &format!("{{\"name\":{},\"type\":\"place\",\"x\":{:.1},\"y\":{:.1}}}", crate::live::quote(&name), to.0, to.1));
         self.layer_draw();
@@ -765,7 +767,8 @@ impl App {
             l.off = (l.off.0 + to.0 - l.at.0, l.off.1 + to.1 - l.at.1);
             (l.at, l.place) = (to, Some(to));
             let (x, y) = p.pos(to);
-            l.surf.shift(x, y);
+            let pad_px = if l.glass.is_some() { (24.0 * p.scale).round() as i32 } else { 0 };
+            l.surf.shift(x - pad_px, y - pad_px);
             self.plugins.layer_event(&l.plug, &format!("{{\"name\":{},\"type\":\"place\",\"x\":{:.1},\"y\":{:.1}}}", crate::live::quote(&l.name), to.0, to.1));
         }
     }

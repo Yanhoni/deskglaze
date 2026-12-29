@@ -1525,6 +1525,7 @@ impl App {
             K::Bin => { self.close_pop(); tasks::launch("shell:RecycleBinFolder", ""); }
             K::Sep => {}
             K::Prefs => { self.close_pop(); self.prefs_click(); }
+            K::Plug if self.plugins.list.iter().any(|p| p.id == it.target && p.cover) => { self.close_pop(); self.music_toggle(); }
             K::Plug if self.plugins.list.iter().any(|p| p.id == it.target && p.panel == "monitor") => { let at = self.above(i); self.open_monitor(at); self.pop_from = it.key; }
             K::Plug if self.plugins.list.iter().any(|p| p.id == it.target && p.panel == "custom") => {
                 let float = self.plugins.list.iter().any(|p| p.id == it.target && p.panel_float);

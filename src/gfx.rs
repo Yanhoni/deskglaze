@@ -748,26 +748,45 @@ impl Gfx {
             Some((body, rim))
         }).as_ref()
     }
-    /// 液态玻璃的表面光泽：顶部高光、极细的亮边、外侧加深的轮廓
+    /// 液态玻璃的表面高光与立体倒角（纯 GPU 零卡顿：保留左上→右下对角玻璃高光与柔润内倒角，由 `lens_power` 控制强度）
     pub fn liquid(&self, r: R, rad: f32) {
         if self.dry.get() || r.w <= 0.0 || r.h <= 0.0 || self.out(r, 4.0) { return; }
         let Some((body, rim)) = self.grads() else { return };
-        let k = if self.dark { 0.62 } else { 1.0 };
-        unsafe {
-            body.SetStartPoint(Vector2 { X: r.x, Y: r.y });
-            body.SetEndPoint(Vector2 { X: r.x, Y: r.y + r.h });
-            body.SetOpacity(k);
-            self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2(), radiusX: rad, radiusY: rad }, body);
-            for (d, a) in [(1.5, 0.13), (2.6, 0.06)] { self.stroke(r.inset(d), (rad - d).max(0.0), rgba(0xFFFFFF, a * k * self.edge), 1.2); }
-            let q = r.inset(0.5);
-            rim.SetStartPoint(Vector2 { X: r.x, Y: r.y });
-            rim.SetEndPoint(Vector2 { X: r.x, Y: r.y + r.h });
-            rim.SetOpacity((if self.dark { 0.75 } else { 1.0 } * self.edge).min(1.0));
-            self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: q.d2(), radiusX: (rad - 0.5).max(0.0), radiusY: (rad - 0.5).max(0.0) }, rim, 1.0, None);
+        let hi = crate::lens::power().clamp(0.0, 2.0);
+        if let Some(c) = self.glass_tint {
+            self.wash(r, rad, &[rgba(c, 0.24), rgba(c, 0.08), rgba(c, 0.16)]);
         }
-        self.stroke(r.inset(-0.4), rad + 0.4, rgba(0, if self.dark { 0.50 } else { 0.20 }), 0.8);
+        if hi > 0.01 {
+            // 纯净玻璃高光（顶部主反光 + 底部柔和折射光，不叠灰暗脏边）
+            self.wash(r, rad, &[
+                rgba(0xFFFFFF, (if self.dark { 0.18 } else { 0.34 } * hi).min(0.65)),
+                rgba(0xFFFFFF, 0.0),
+                rgba(0xFFFFFF, (if self.dark { 0.07 } else { 0.16 } * hi).min(0.32)),
+            ]);
+            let k = (if self.dark { 0.84 } else { 1.0 } * hi).min(1.35);
+            unsafe {
+                // 左上到右下的玻璃面光泽
+                body.SetStartPoint(Vector2 { X: r.x, Y: r.y });
+                body.SetEndPoint(Vector2 { X: r.x + r.w * 0.45, Y: r.y + r.h });
+                body.SetOpacity(k.min(1.0));
+                self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2(), radiusX: rad, radiusY: rad }, body);
+                // 内侧双层柔润高光倒角（还原真·液态玻璃的边缘光带，零卡顿）
+                for (d, a, w) in [(1.5, 0.26, 1.5), (3.1, 0.11, 1.4)] {
+                    self.stroke(r.inset(d), (rad - d).max(0.0), rgba(0xFFFFFF, (a * k).min(0.55)), w);
+                }
+                // 左上强高光 + 右下柔和回光对角描边
+                let q = r.inset(0.75);
+                rim.SetStartPoint(Vector2 { X: r.x, Y: r.y });
+                rim.SetEndPoint(Vector2 { X: r.x + r.w * 0.82, Y: r.y + r.h });
+                rim.SetOpacity((if self.dark { 0.90 } else { 1.0 } * hi).min(1.0));
+                self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: q.d2(), radiusX: (rad - 0.75).max(0.0), radiusY: (rad - 0.75).max(0.0) }, rim, 1.35, None);
+            }
+        }
         if let Some(c) = self.glass_tint {
             self.stroke(r.inset(1.2), (rad - 1.2).max(0.0), rgba(c, (0.38 * self.edge.max(0.5)).min(0.65)), 1.2);
+        }
+        if self.edge > 0.01 {
+            self.stroke(r.inset(0.25), (rad - 0.25).max(0.0), rgba(0, (if self.dark { 0.14 } else { 0.08 } * self.edge).min(0.18)), 0.55);
         }
     }
     /// 在当前 D2D 变换基础上平移 (dx, dy) 后执行绘制，结束后自动恢复原变换
@@ -943,23 +962,35 @@ impl Gfx {
             _ => self.glass_plate(r, rad, (style, alpha)),
         }
     }
-    /// 玻璃板：阴影、底色、描边
+    /// 玻璃板：柔和定向阴影、底色、描边
     fn glass_plate(&self, r: R, rad: f32, (style, alpha): (u8, f32)) {
         if style == crate::config::CLEAR {
             self.fill(r, rad, self.tint(style, alpha));
             return;
         }
-        // 柔和的投影：越往外越淡
-        for i in 0..8 {
-            let d = i as f32 * 1.35 + 0.6;
-            let k = 1.0 - i as f32 / 8.0;
-            let (x, y, more) = lean(self.cast, i as f32 / 7.0);
-            self.stroke(R::new(r.x - d + 1.2 * x, r.y - d + 1.2 * y, r.w + 2.0 * d, r.h + 2.0 * d), rad + d, rgba(0, 0.075 * k * k * self.shadow), 1.5 + 1.2 * more / 7.0);
+        // 柔和定向投影：严格限制在留白 pad 内，绝不截出方角，也不切入玻璃内部
+        let pad = r.x.min(r.y);
+        if pad >= 3.0 && self.shadow > 0.005 {
+            let spread = (pad - 2.0).min(13.0).max(3.0);
+            const STEPS: usize = 8;
+            for i in 0..STEPS {
+                let t = (i as f32 + 0.5) / STEPS as f32;
+                let d = t * spread;
+                let k = 1.0 - t;
+                let (x, y, more) = lean(self.cast, t);
+                let max_off = (pad - d - 1.0).max(0.0);
+                let ox = (1.2 * x).clamp(-max_off, max_off);
+                let oy = (1.2 * y).clamp(-max_off, max_off);
+                let a = (0.072 * k * k * self.shadow).min(0.42);
+                self.stroke(R::new(r.x - d + ox, r.y - d + oy, r.w + 2.0 * d, r.h + 2.0 * d), rad + d, rgba(0, a), 1.5 + 1.2 * more / 7.0);
+            }
         }
         self.fill(r, rad, self.wear(r, self.tint(style, alpha)));
-        if style == crate::config::LIQUID { self.refract(r, rad); return self.liquid(r, rad); }
-        self.stroke(r.inset(0.5), rad - 0.5, rgba(0xFFFFFF, (if self.dark { 0.20 } else { 0.65 } * self.edge).min(1.0)), 1.0);
-        self.stroke(r.inset(-0.4), rad + 0.4, rgba(0, (if self.dark { 0.45 } else { 0.14 } * self.edge).min(1.0)), 0.8);
+        if style == crate::config::LIQUID { return self.liquid(r, rad); }
+        self.stroke(r.inset(0.5), (rad - 0.5).max(0.0), rgba(0xFFFFFF, (if self.dark { 0.20 } else { 0.65 } * self.edge).min(1.0)), 1.0);
+        if pad >= 1.0 {
+            self.stroke(r.inset(-0.4), rad + 0.4, rgba(0, (if self.dark { 0.32 } else { 0.12 } * self.edge).min(1.0)), 0.75);
+        }
     }
 }
 
