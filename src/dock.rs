@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum K { Apps, App, Sep, Bin, Plug, Prefs, /** 没有顶栏时放在 Dock 上的托盘 */ Tray, /** 几个图标叠成的一组，成员在 kids 里 */ Group }
+pub enum K { Apps, App, Sep, Bin, Plug, Prefs, /** 没有顶栏时放在 Dock 上的托盘 */ Tray, /** 资源与后台监视 */ Mon, /** 几个图标叠成的一组，成员在 kids 里 */ Group }
 
 #[derive(Clone, Debug)]
 pub struct Item { pub k: K, pub key: String, pub name: String, pub target: String, pub args: String, pub icon: String, pub pinned: bool, pub wins: Vec<isize>, pub exe: String, pub aumid: String, pub tray: bool, /** 属于哪个分组，空的是单独一个 */ pub group: String, pub kids: Vec<Item> }
@@ -297,6 +297,7 @@ pub struct Dock {
     pub plate: R,
     pub last: Instant,
     pub bin_full: bool,
+    pub tray_count: usize,
     /// 实际显示的图标大小（条目过多时小于设置值）
     icon: f32,
     gap: f32,
@@ -368,7 +369,7 @@ impl Dock {
         Ok(Dock {
             order: vec![],
             surf, sensor, items: vec![], others: vec![], mouse: None, last_x: 0.0, amp: 0.0, hide: 0.0, dirty: true,
-            bounce: HashMap::new(), pokes: vec![], drag: None, stay: None, carry: None, rects: vec![], plate: R::default(), last: Instant::now(), bin_full: false, icon: 48.0, gap: 6.0, armed: false, hover_mute: None, cover: None, sweep: Default::default(), go: Default::default(), keys: vec![], flow: false, faces: vec![], gone: vec![], tip: None, spots: vec![], wheel: Instant::now(), last_click: None, blocked: false, over_win: false, duck: false, peek: false, pos: 0,
+            bounce: HashMap::new(), pokes: vec![], drag: None, stay: None, carry: None, rects: vec![], plate: R::default(), last: Instant::now(), bin_full: false, tray_count: 0, icon: 48.0, gap: 6.0, armed: false, hover_mute: None, cover: None, sweep: Default::default(), go: Default::default(), keys: vec![], flow: false, faces: vec![], gone: vec![], tip: None, spots: vec![], wheel: Instant::now(), last_click: None, blocked: false, over_win: false, duck: false, peek: false, pos: 0,
         })
     }
     fn plate_h(c: &Opts) -> f32 { c.icon + PAD + FOOT + c.dock_h }
@@ -409,7 +410,7 @@ impl Dock {
         let h = self.dim().1;
         self.keys.iter().zip(&self.rects).filter_map(|(k, r)| {
             let it = self.items.iter().find(|i| i.key == *k)?;
-            let what = match it.k { K::App => "app", K::Group => "group", K::Apps => "apps", K::Bin => "bin", K::Prefs => "settings", K::Tray => "tray", K::Plug => "plugin", K::Sep => return None };
+            let what = match it.k { K::App => "app", K::Group => "group", K::Apps => "apps", K::Bin => "bin", K::Prefs => "settings", K::Tray => "tray", K::Mon => "monitor", K::Plug => "plugin", K::Sep => return None };
             Some((it, what, Self::out(self.pos, h, *r)))
         }).collect()
     }
@@ -627,8 +628,13 @@ impl App {
     /// 托盘图标增减时只同步固定项的后台托盘态，避免闪烁/提示更新引起整栏重排
     pub fn sync_tray_dock(&mut self) {
         let tray_live = tray::live_entries();
+        let tray_count = tray::snap(|_| true).iter().filter(|i| crate::bar::shown(i)).count();
         self.each(|a| {
             let mut hit = false;
+            if a.dock.tray_count != tray_count {
+                a.dock.tray_count = tray_count;
+                hit = true;
+            }
             for i in flat_mut(&mut a.dock.items).filter(|i| i.k == K::App && i.pinned && i.wins.is_empty() && !i.folder()) {
                 let matched = (!a.wins.iter().any(|w| w.key == i.key))
                     .then(|| tray_live.iter().find(|(e, am)| tray::matches_key(&i.key, e, am)))
@@ -702,9 +708,11 @@ impl App {
         if !self.away() && self.prefs_mut().is_some() { v.push(mk(K::Prefs, t!("dock.settings"), "#prefs")); }
         let plugs: Vec<Item> = self.plugins.lineup(&self.cfg.plugins, plugin::Place::Dock).into_iter().map(|i| &self.plugins.list[i]).filter(|p| p.on).map(|p| Item { target: p.id.clone(), ..mk(K::Plug, &p.name, &format!("#plug:{}", p.id)) }).collect();
         if !plugs.is_empty() { if !v.is_empty() { v.push(mk(K::Sep, "", "#sep3")); } v.extend(plugs); }
+        self.dock.tray_count = tray::snap(|_| true).iter().filter(|i| crate::bar::shown(i)).count();
         if self.dock_fill() {
             let mut w: Vec<Item> = self.fill_plugs().into_iter().map(|i| &self.plugins.list[i]).map(|p| Item { target: p.id.clone(), ..mk(K::Plug, &p.name, &format!("{FILL}{}", p.id)) }).collect();
-            if self.cfg.tray_host && self.cfg.in_zones("tray") { w.push(mk(K::Tray, t!("mod.tray"), "#tray")); }
+            if self.cfg.tray_host && self.cfg.in_zones("tray") { w.push(mk(K::Tray, "系统托盘 (^)", "#tray")); }
+            w.push(mk(K::Mon, "资源与后台监视", "#mon"));
             if !w.is_empty() { if !v.is_empty() { v.push(mk(K::Sep, "", "#sep4")); } v.extend(w); }
         }
         if self.cfg.show_bin {
@@ -725,12 +733,12 @@ impl App {
 
     /// 这块屏没有顶栏，顶栏里的托盘和插件改放在 Dock 上。只在主位上放一份
     pub fn dock_fill(&self) -> bool { self.cfg.dock_tray && !self.away() && self.cfg.dock_on() && !self.cfg.bar_on() }
-    /// 有顶栏的话会显示在上面的插件
+    /// 有顶栏的话会显示在上面的插件（过滤纯桌面组件/图层插件如 AI 用量与下雪、以及托盘插槽）
     pub fn fill_plugs(&self) -> Vec<usize> {
         let c = &self.cfg;
         self.plugins.lineup(&c.plugins, plugin::Place::Bar).into_iter().filter(|i| {
             let p = &self.plugins.list[*i];
-            p.visible() && (c.in_zones("plugins") || c.alone(&p.id) || p.replaces.iter().any(|m| c.in_zones(m)))
+            p.visible() && !p.is_slot() && !p.may("layer") && (c.in_zones("plugins") || c.alone(&p.id) || p.replaces.iter().any(|m| c.in_zones(m)))
         }).collect()
     }
 
@@ -943,7 +951,8 @@ impl App {
         let waking = c.autohide && self.dock.mouse.is_some() && !self.dock.risen() && !self.dock.duck;
         let plugins = &self.plugins.list;
         let (ox, oy) = (self.dock.surf.x - self.screen.left, self.dock.surf.y - self.screen.top);
-        let Dock { surf, items, bounce, pokes, drag, cover, go, gone, faces, tip: last_tip, flow, over_win, .. } = &mut self.dock;
+        let Dock { surf, items, bounce, pokes, drag, cover, go, gone, faces, tip: last_tip, flow, over_win, tray_count, .. } = &mut self.dock;
+        let tray_count = *tray_count;
         let (wins, flash, fg_win) = (&self.wins, &self.flash, self.fg);
         // 正在滑动、拖动时反正每帧都重画，直接画在 Dock 上
         let still = slide == 0.0 && held.is_none() && !*flow && drag.as_ref().is_none_or(|d| !d.on);
@@ -1027,7 +1036,8 @@ impl App {
                 if let (K::Apps | K::Prefs, Some(b)) = (it.k, &imgs[i]) { g.image(b, r, op); }
                 else if it.k == K::Apps { apps_icon(g, r); }
                 else if it.k == K::Prefs { prefs_icon(g, r); }
-                else if it.k == K::Tray { tray_icon(g, r); }
+                else if it.k == K::Tray { tray_icon(g, r, tray_count); }
+                else if it.k == K::Mon { mon_icon(g, r); }
                 else if let Some(v) = minis.get(&i) { tile(g, r, v, op); }
                 else if it.k == K::Plug { if let Some(p) = plugins.iter().find(|p| p.id == it.target) { widget(g, r, p, cover.as_ref().and_then(|c| c.1.as_ref())); } }
                 else if let Some(b) = &imgs[i] { g.image(b, r, op); }
@@ -1519,8 +1529,9 @@ impl App {
     pub fn dock_click(&mut self, i: usize) {
         let it = self.dock.items[i].clone();
         match it.k {
-            K::Apps | K::Plug | K::Tray if self.pressed == it.key => {}
+            K::Apps | K::Plug | K::Tray | K::Mon if self.pressed == it.key => {}
             K::Tray => { let at = self.above(i); self.toggle(Kind::Tray, at); self.pop_from = it.key; }
+            K::Mon => { let at = self.above(i); self.open_monitor(at); self.pop_from = it.key; }
             K::Apps => { let at = self.above(i); self.toggle(Kind::Apps, at); }
             K::Bin => { self.close_pop(); tasks::launch("shell:RecycleBinFolder", ""); }
             K::Sep => {}
@@ -1753,13 +1764,40 @@ pub fn tile(g: &Gfx, r: R, pics: &[Option<windows::Win32::Graphics::Direct2D::ID
 pub fn can_pin(f: &str) -> bool { is_app(f) || f.to_lowercase().ends_with(".url") || std::path::Path::new(f).is_dir() }
 
 /// Dock 小组件：封面 / 环形进度 / 图标加文字 / 大字加小字
-/// 托盘：和插件一样的深色底，一个向上的箭头，和系统任务栏展开托盘的一样
-fn tray_icon(g: &Gfx, r: R) {
-    let q = r.inset(r.w * 0.05);
+/// 系统托盘图标：苹果风格浅/深毛玻璃方块 + 向上展开箭头 + 实时数量角标
+pub fn tray_icon(g: &Gfx, r: R, count: usize) {
+    let q = r.inset(r.w * 0.06);
     let rad = q.w * 0.23;
-    g.fill(q, rad, rgba(0x1C1C1E, 0.94));
-    g.stroke(q.inset(0.5), rad, rgba(0xFFFFFF, 0.16), 1.0);
-    g.glyph(0xE70E, q, q.h * 0.40, rgba(0xFFFFFF, 1.0));
+    let base = if g.dark { rgba(0x3A3D45, 0.94) } else { rgba(0xEAEFF6, 0.96) };
+    g.fill(q, rad, base);
+    g.fill(R::new(q.x, q.y, q.w, q.h * 0.48), rad, if g.dark { rgba(0xFFFFFF, 0.08) } else { rgba(0xFFFFFF, 0.65) });
+    g.stroke(q.inset(0.4), rad, if g.dark { rgba(0xFFFFFF, 0.20) } else { rgba(0x000000, 0.10) }, 0.8);
+    g.glyph(0xE70E, q, q.h * 0.42, if g.dark { rgba(0xF5F5F7, 1.0) } else { rgba(0x1D1D1F, 0.90) });
+    if count > 0 {
+        let t = if count > 99 { "99+".to_string() } else { count.to_string() };
+        let bh = (r.h * 0.34).clamp(13.0, 21.0);
+        let bw = (g.width(&t, bh * 0.62, true) + bh * 0.55).max(bh);
+        let b = R::new(r.x + r.w - bw * 0.78, r.y - bh * 0.08, bw, bh);
+        g.fill(b, bh / 2.0, g.accent);
+        g.text(&t, b, bh * 0.62, true, Al::C, rgba(0xFFFFFF, 1.0));
+    }
+}
+
+/// 资源与后台监视图标：Apple Activity Monitor 风格深色圆角方块 + 脉冲曲线柱状图
+pub fn mon_icon(g: &Gfx, r: R) {
+    let q = r.inset(r.w * 0.06);
+    let rad = q.w * 0.23;
+    g.fill(q, rad, rgba(0x1C1F26, 0.96));
+    g.stroke(q.inset(0.4), rad, rgba(0xFFFFFF, 0.18), 0.8);
+    let u = q.w / 100.0;
+    for row in [30.0, 50.0, 70.0] {
+        g.fill(R::new(q.x + 14.0 * u, q.y + row * u, 72.0 * u, (1.2 * u).max(0.6)), 0.0, rgba(0xFFFFFF, 0.08));
+    }
+    let bars = [(18.0, 26.0, 0x30D158), (31.0, 44.0, 0x30D158), (44.0, 62.0, 0x32ADE6), (57.0, 38.0, 0x0A84FF), (70.0, 52.0, 0x30D158)];
+    for (x, h, col) in bars {
+        let bh = h * u;
+        g.fill(R::new(q.x + x * u, q.y + 80.0 * u - bh, 9.0 * u, bh), 3.0 * u, rgba(col, 0.95));
+    }
 }
 fn widget(g: &Gfx, r: R, p: &plugin::Plugin, cover: Option<&windows::Win32::Graphics::Direct2D::ID2D1Bitmap>) {
     let q = r.inset(r.w * 0.05);

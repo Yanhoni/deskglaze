@@ -616,6 +616,7 @@ impl App {
             }
             K::Bin => vec![mi(t!("menu.open"), l("shell:RecycleBinFolder")), sep(), Mi { on: self.dock.bin_full, ..mi(t!("menu.bin.empty"), Act::EmptyBin) }],
             K::Apps | K::Sep | K::Prefs | K::Tray => self.dock_self_menu(),
+            K::Mon => { let mut v = vec![mi("打开资源与后台监视", Act::Monitor), sep()]; v.extend(self.dock_self_menu()); v }
             K::Plug => self.plugins.list.iter().position(|p| p.id == it.target).map(|i| self.plugin_menu(i)).unwrap_or_default(),
             K::App => {
                 let mut v = vec![];
@@ -1558,8 +1559,15 @@ impl App {
             Kind::Settings => self.settings(g, p, hits),
             Kind::Switcher => self.switcher_content(g, p, hits, thumbs),
             Kind::Tray => {
-                // 平时只放收起来的图标；编辑时列出全部，点一下切换是否常驻
-                let ic = tray::snap(|_| true);
+                // 无顶栏模式下 draw_bar 不会运行，这里主动刷新托盘图标位图缓存，避免弹窗空白
+                let ic = tray::snap(|rev| self.bar.tray.borrow().contains_key(&rev));
+                {
+                    let mut m = self.bar.tray.borrow_mut();
+                    m.retain(|r, _| ic.iter().any(|i| i.rev == *r));
+                    for i in ic.iter() {
+                        if let Some((n, px)) = &i.px { m.entry(i.rev).or_insert_with(|| g.bitmap(*n, px)); }
+                    }
+                }
                 let (show, rest) = self.cfg.tray_view(&ic);
                 // 没有顶栏、从 Dock 上打开的：全都列在这里，也就没有常驻不常驻
                 let all = self.dock_fill();

@@ -564,7 +564,7 @@ impl Plugin {
         same!(on bar bar_icon_from_manifest sub menu ctl ui ui_rev raw raw_ui until isle raw_isle isle_until popped space said say_icon err fails next field_opts);
         if self.bar_icon_from_manifest { self.bar.icon = self.icon; }
     }
-    fn may(&self, p: &str) -> bool { self.perms.iter().any(|x| x == p) }
+    pub(crate) fn may(&self, p: &str) -> bool { self.perms.iter().any(|x| x == p) }
     fn may_open(&self, t: &str) -> bool {
         crate::live::may_open(&self.perms, t) && t.strip_prefix(":settings:").is_none_or(|id| id == self.id || self.may("run"))
     }
