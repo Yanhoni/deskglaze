@@ -118,12 +118,23 @@ fn peek(h: isize) { unsafe { let _ = PostMessageW(Some(HWND(EYE.load(Ordering::R
 /// 恢复所有仍处于透明状态、或预先关掉了系统过渡的窗口（上次异常退出留下的也包括在内）
 pub fn rescue() {
     unsafe extern "system" fn cb(h: HWND, _: LPARAM) -> BOOL {
-        if !GetPropW(h, MARK).0.is_null() { fade(h, false); }
-        if calmed(h) { calm(h, false); }
-        else if !GetPropW(h, QUIET).0.is_null() { quiet(h, false); }
+        rescue_window(h);
         true.into()
     }
     unsafe { let _ = EnumWindows(Some(cb), LPARAM(0)); }
+}
+fn rescue_window(h: HWND) {
+    if is_faded(h) {
+        // 去掉 WS_EX_LAYERED 会同步等窗口线程。启动、退出和恢复任务栏都经过这里，
+        // 无响应时保留标记，下次恢复再试。普通窗口无需探测。
+        if !awake(h, 100) {
+            log(&format!("跳过无响应窗口的动画恢复，保留标记以便重试 (hwnd={:X}, pid={})", h.0 as usize, crate::taskbar::pid_of(h)));
+            return;
+        }
+        fade(h, false);
+    }
+    if calmed(h) { calm(h, false); }
+    else if unsafe { !GetPropW(h, QUIET).0.is_null() } { quiet(h, false); }
 }
 
 // ---------- 变形 ----------
@@ -3511,6 +3522,36 @@ pub fn live_canvas<T>(h: HWND, look: &dyn Fn() -> T) -> (T, T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rescue_skips_unresponsive_faded_window_and_retries() {
+        let (ready, window) = channel();
+        let (resume, paused) = channel();
+        let (done, stop) = channel();
+        let owner = std::thread::spawn(move || unsafe {
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 40, 40, None, None, None, None).unwrap();
+            assert!(fade(h, true));
+            SetPropW(h, CALM, Some(HANDLE(1 as _))).unwrap();
+            ready.send(h.0 as isize).unwrap();
+            // 暂停处理消息。旧的同步恢复会一直等到这里超时，避免回归时挂住测试。
+            let _ = paused.recv_timeout(Duration::from_secs(2));
+            while stop.recv_timeout(Duration::from_millis(2)) == Err(RecvTimeoutError::Timeout) { pump(); }
+            let _ = DestroyWindow(h);
+        });
+        let h = hw(window.recv().unwrap());
+        let start = Instant::now();
+        rescue_window(h);
+        let elapsed = start.elapsed();
+        let preserved = is_faded(h) && layered(h) && calmed(h);
+        let _ = resume.send(());
+        assert!(awake(h, 1000));
+        rescue_window(h);
+        assert!(!is_faded(h) && !layered(h) && !calmed(h));
+        done.send(()).unwrap();
+        owner.join().unwrap();
+        assert!(elapsed < Duration::from_secs(1), "恢复被阻塞了 {elapsed:?}");
+        assert!(preserved);
+    }
 
     /// 用处理器模拟的显卡：缩小后左右两半的颜色还在，尺寸对得上
     #[test]
