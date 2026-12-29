@@ -615,7 +615,8 @@ impl App {
                 v
             }
             K::Bin => vec![mi(t!("menu.open"), l("shell:RecycleBinFolder")), sep(), Mi { on: self.dock.bin_full, ..mi(t!("menu.bin.empty"), Act::EmptyBin) }],
-            K::Apps | K::Sep | K::Prefs | K::Tray => self.dock_self_menu(),
+            K::Apps => self.system_menu(),
+            K::Sep | K::Prefs | K::Tray => self.dock_self_menu(),
             K::Ctl => {
                 let mut v = vec![mi("打开控制中心", Act::Launch(":control".into(), String::new())), sep()];
                 let outs = self.audio.as_ref().map(|a| a.outputs()).unwrap_or_default();
@@ -1889,6 +1890,27 @@ impl App {
         }
         if kind != 9 { flush(&mut y, kind, n); }
         if self.cfg.control.is_empty() { g.text(t!("control.empty"), R::new(x0, y, cw, 40.0), 12.5, false, Al::C, g.fg2()); y += 44.0; }
+        let power = R::new(x0, y, cw, 46.0);
+        g.fill(power, g.soft(14.0), g.card());
+        let p_items: [(u32, &str, Act, Option<u32>); 5] = [
+            (0xE72E, "锁屏", Act::Lock, None),
+            (0xE708, "睡眠", Act::Sleep, None),
+            (0xF3B1, "注销", Act::Confirm(t!("ask.signout").into(), Box::new(Act::Shut("/l"))), None),
+            (0xE777, "重启", Act::Confirm(t!("ask.restart").into(), Box::new(Act::Shut("/r"))), Some(0xFF9F0A)),
+            (0xE7E8, "关机", Act::Confirm(t!("ask.shutdown").into(), Box::new(Act::Shut("/s"))), Some(0xFF453A)),
+        ];
+        let pw = (cw - 8.0) / 5.0;
+        for (idx, (ic, label, act, tint)) in p_items.into_iter().enumerate() {
+            let b = R::new(x0 + 4.0 + idx as f32 * pw, y + 3.0, pw, 40.0);
+            let hot = b.has(mx, my);
+            if hot { g.fill(b, g.soft(10.0), tint.map_or_else(|| g.hover(), |c| rgba(c, 0.22))); }
+            let fg_ic = if hot { tint.map_or_else(|| g.fg(), |c| rgba(c, 1.0)) } else { tint.map_or_else(|| g.fg(), |c| rgba(c, 0.90)) };
+            let fg_tx = if hot { fg_ic } else { g.fg2() };
+            g.glyph(ic, R::new(b.x, b.y + 2.0, b.w, 22.0), 14.0, fg_ic);
+            g.text(label, R::new(b.x, b.y + 23.0, b.w, 15.0), 10.5, false, Al::C, fg_tx);
+            hits.push((b, act));
+        }
+        y += 54.0;
         let e = R::new(M + w / 2.0 - 44.0, y - 2.0, 88.0, 24.0);
         if e.has(mx, my) { g.fill(e, 12.0, g.hover()); }
         g.text(t!("control.edit"), e, 11.5, false, Al::C, g.fg2());
@@ -4018,6 +4040,12 @@ pub fn dock_menu_items(cfg: &crate::config::Config, id: &str, multi: bool) -> Ve
         mi("常用 / API 存档", Act::VaultOpen),
         sep(),
         mi(t!("menu.settings"), Act::Settings),
+        sep(),
+        mi(t!("menu.lock"), Act::Lock).hint("Win+L"),
+        mi(t!("menu.sleep"), Act::Sleep),
+        mi(t!("menu.signout"), Act::Confirm(t!("ask.signout").into(), Box::new(Act::Shut("/l")))),
+        mi(t!("menu.restart"), Act::Confirm(t!("ask.restart").into(), Box::new(Act::Shut("/r")))),
+        mi(t!("menu.shutdown"), Act::Confirm(t!("ask.shutdown").into(), Box::new(Act::Shut("/s")))),
         sep(),
         mi(t!("menu.quit"), Act::Quit),
     ]);

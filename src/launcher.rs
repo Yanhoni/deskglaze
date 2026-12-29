@@ -1448,12 +1448,14 @@ impl App {
         let c = r.y + r.h / 2.0;
         g.circle(r.x + 34.0, c, 14.0, g.accent);
         g.glyph(0xE77B, R::new(r.x + 20.0, c - 14.0, 28.0, 28.0), 13.0, rgba(0xFFFFFF, 1.0));
-        g.text(&std::env::var("USERNAME").unwrap_or_default(), R::new(r.x + 58.0, r.y, r.w - 240.0, r.h), 12.5, false, Al::L, g.fg());
+        g.text(&std::env::var("USERNAME").unwrap_or_default(), R::new(r.x + 58.0, r.y, (r.w - 300.0).max(60.0), r.h), 12.5, false, Al::L, g.fg());
         let ask = |t: &str, a| Act::Confirm(t.into(), Box::new(a));
         let strip_dots = |s: &str| s.trim_end_matches(['…', '.']).to_string();
         for (i, (ic, tip, a)) in [
             (0xE7E8, strip_dots(t!("menu.shutdown")), ask(t!("ask.shutdown"), Act::Shut("/s"))),
             (0xE777, strip_dots(t!("menu.restart")), ask(t!("ask.restart"), Act::Shut("/r"))),
+            (0xF3B1, strip_dots(t!("menu.signout")), ask(t!("ask.signout"), Act::Shut("/l"))),
+            (0xE708, strip_dots(t!("menu.sleep")), Act::Sleep),
             (0xE72E, strip_dots(t!("menu.lock")), Act::Lock),
             (0xE713, strip_dots(t!("menu.settings")), Act::Settings),
         ].into_iter().enumerate() {
