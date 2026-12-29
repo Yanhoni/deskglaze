@@ -48,7 +48,7 @@ pub enum Do { Media(u8), Timer(u32), Add(u32), Pause, Stop, Watch, WatchStop, Pa
     /** 用新的倒计时换掉正在走的 */ Swap, /** 不动正在走的倒计时 */ Nah, /** 自定义时长加减 */ Mins(bool),
     /** 音量条 */ Vol, /** 换输出设备 */ Out(usize), /** 切到正在用摄像头（真）或麦克风的应用 */ Who(bool), MicMute,
     /** 固定为主活动，再点一次取消 */ Lead(A), /** 拖着文件时的落点：假是暂存，真是复制路径 */ Put(bool), /** 切到结束了的任务的窗口 */ Past(usize),
-    /** 剪贴板 / 常用 API 存档子页切换与操作 */ ClipsTab(u8), VaultCopy(usize), VaultDel(usize), VaultAdd, /** 独立音乐歌词小窗 */ MusicWin }
+    /** 剪贴板 / 常用 API 存档子页切换与操作 */ ClipsTab(u8), VaultCopy(usize), VaultDel(usize), VaultAdd, /** 独立音乐歌词小窗 */ MusicWin, /** 设置灵动岛垂直下移（逻辑像素） */ SetY(u16) }
 
 /// 短暂提示
 #[derive(Clone)]
@@ -168,6 +168,8 @@ pub struct Island {
     pub beat_c: C,
     /// 按下鼠标的位置和按在什么上面：移开几像素就把文件拖出去
     grab: Option<(i32, i32, Do)>,
+    /// 垂直拖动灵动岛：(按下时屏幕 y, 初始 isle_y, 是否已开始拖动)
+    move_y: Option<(i32, f32, bool)>,
     /// 换页时的淡入
     go: crate::glide::Glide,
 }
@@ -180,7 +182,7 @@ impl Island {
             DragAcceptFiles(surf.hwnd, true);
             for m in [WM_DROPFILES, 0x49] { let _ = ChangeWindowMessageFilterEx(surf.hwnd, m, MSGFLT_ALLOW, None); }
         }
-        Ok(Island { surf, go: Default::default(), cur: (0.0, 0.0), to: (0.0, 0.0), canvas: (0.0, 0.0), open: false, mouse: None, hits: vec![], acts: vec![], flash: None, tip: None, key: false, wait: vec![], over: None, aim: None, leaving: false, slide: false, cover: None, last: Instant::now(), vel: (0.0, 0.0), springy: true, full: (0.0, 0.0), eq: None, drag: None, live: false, beat_c: rgba(0xFFFFFF, 1.0), grab: None })
+        Ok(Island { surf, go: Default::default(), cur: (0.0, 0.0), to: (0.0, 0.0), canvas: (0.0, 0.0), open: false, mouse: None, hits: vec![], acts: vec![], flash: None, tip: None, key: false, wait: vec![], over: None, aim: None, leaving: false, slide: false, cover: None, last: Instant::now(), vel: (0.0, 0.0), springy: true, full: (0.0, 0.0), eq: None, drag: None, live: false, beat_c: rgba(0xFFFFFF, 1.0), grab: None, move_y: None })
     }
     pub fn moving(&self) -> bool { self.cur != self.to }
     /// 正显示着提示
@@ -1090,6 +1092,14 @@ impl App {
                 self.music_toggle();
                 return;
             }
+            Do::SetY(v) => {
+                self.cfg.isle_y = (v as f32).clamp(0.0, 400.0);
+                self.save_cfg();
+                self.island_draw();
+                self.isle_beat();
+                self.draw_prefs();
+                return;
+            }
             Do::Go => {
                 let keep = s.keep;
                 let a = self.island.as_mut().and_then(|i| { i.key = false; i.flash.take().or(i.tip.take()) }).and_then(|f| match f.0 { Flash::Msg(_, _, _, _, a) => a, _ => None });
@@ -1192,12 +1202,13 @@ impl App {
         // 动画途中画布大小固定，避免每帧重建位图；稳定后缩到刚好
         let bub = if i.flash.is_none() && !i.open { rest.len() as f32 * (hh + 6.0) } else { 0.0 };
         let (cw, ch) = if i.moving() { i.canvas } else { i.cur };
+        let dy = self.cfg.isle_y.clamp(0.0, ((self.screen.bottom - self.screen.top) as f32 / s - ch - 32.0).max(0.0));
         let top_bar = self.cfg.bar_on() && !self.cfg.low();
         if line && !i.moving() {
             // 窗口就是感应区：比线大一圈，鼠标靠近就算；没有顶栏时矮一些，少挡下面窗口的标题栏
             let (zw, zh) = (cw * 2.0, if top_bar { (self.cfg.bar_gap + self.cfg.bar_h * 0.45).clamp(8.0, 20.0) } else { 8.0 });
             let (pw, ph) = ((zw * s).round() as i32, (zh * s).round() as i32);
-            i.surf.place(self.screen.left + (self.screen.right - self.screen.left - pw) / 2, self.screen.top, pw, ph.max(tall));
+            i.surf.place(self.screen.left + (self.screen.right - self.screen.left - pw) / 2, self.screen.top + (dy * s).round() as i32, pw, ph.max(tall));
             g.ink.set(self.bar.ink);
             let ink = g.fg();
             g.ink.set(0);
@@ -1220,15 +1231,26 @@ impl App {
         }
         // 四周留给两肩和投影
         const SIDE: f32 = 24.0;
+        let moved_down = dy > 0.5;
+        let notch = notch && !moved_down;
         let top = self.cfg.bar_on() && !self.cfg.low();
         let y = if notch { 0.0 } else if top { self.cfg.bar_gap + (self.cfg.bar_h - compact.map(|_| hh).unwrap_or(28.0)) / 2.0 } else { 6.0 };
-        // 悬浮的胶囊：窗口仍从屏幕上沿开始，上面那条空隙也归岛管
-        let off = if notch { 0 } else { (y * s).round() as i32 - (2.0 * s) as i32 };
-        let lead = off.max(0) as f32 / s;
-        let (w, h) = (cw + 2.0 * (SIDE + bub), ch + 18.0 + lead);
-        let (pw, ph) = ((w * s).round() as i32, (h * s).round() as i32);
-        i.surf.place(self.screen.left + (self.screen.right - self.screen.left - pw) / 2, self.screen.top + off.min(0), pw, ph.max(tall));
-        let r = R::new((w - i.cur.0) / 2.0, if notch { 0.0 } else { 2.0 + lead }, i.cur.0, i.cur.1);
+        let (w, _h, r) = if moved_down {
+            // 下移后窗口直接从胶囊顶部开始，上方区域完全穿透，不挡浏览器标签栏与标题栏
+            let win_y = self.screen.top + ((y + dy) * s).round() as i32 - (2.0 * s) as i32;
+            let (w, h) = (cw + 2.0 * (SIDE + bub), ch + 18.0);
+            let (pw, ph) = ((w * s).round() as i32, (h * s).round() as i32);
+            i.surf.place(self.screen.left + (self.screen.right - self.screen.left - pw) / 2, win_y, pw, ph.max(tall));
+            (w, h, R::new((w - i.cur.0) / 2.0, 2.0, i.cur.0, i.cur.1))
+        } else {
+            // 悬浮的胶囊：窗口仍从屏幕上沿开始，上面那条空隙也归岛管
+            let off = if notch { 0 } else { (y * s).round() as i32 - (2.0 * s) as i32 };
+            let lead = off.max(0) as f32 / s;
+            let (w, h) = (cw + 2.0 * (SIDE + bub), ch + 18.0 + lead);
+            let (pw, ph) = ((w * s).round() as i32, (h * s).round() as i32);
+            i.surf.place(self.screen.left + (self.screen.right - self.screen.left - pw) / 2, self.screen.top + off.min(0), pw, ph.max(tall));
+            (w, h, R::new((w - i.cur.0) / 2.0, if notch { 0.0 } else { 2.0 + lead }, i.cur.0, i.cur.1))
+        };
         // 展开了多少：0 收起，1 完全展开
         let p = if i.full.1 > hh { ((i.cur.1 - hh) / (i.full.1 - hh)).clamp(0.0, 1.0) } else { 0.0 };
         let rad = if notch { (r.h * 0.42).min(13.0 + 15.0 * p) } else { (r.h / 2.0).min(30.0) };
@@ -1897,7 +1919,14 @@ impl App {
             self.island_draw();
             return;
         }
-        i.grab = i.hits.iter().rfind(|h| h.0.has(m.0, m.1)).filter(|h| b == 0 && matches!(h.1, Do::File(_) | Do::CopyFiles)).map(|h| (x, y, h.1));
+        let hit = i.hits.iter().rfind(|h| h.0.has(m.0, m.1)).map(|h| h.1);
+        i.grab = hit.filter(|d| b == 0 && matches!(d, Do::File(_) | Do::CopyFiles)).map(|d| (x, y, d));
+        if b == 0 && i.grab.is_none() && (!i.open || matches!(hit, None | Some(Do::Side(_)))) {
+            let mut pt = POINT::default();
+            unsafe { let _ = GetCursorPos(&mut pt); }
+            i.move_y = Some((pt.y, self.cfg.isle_y, false));
+            unsafe { SetCapture(i.surf.hwnd); }
+        }
     }
     /// 音量条拖到了哪里
     fn isle_vol(&mut self, v: f32) {
@@ -1906,6 +1935,23 @@ impl App {
         self.draw_bar();
     }
     pub fn island_move(&mut self, x: i32, y: i32) {
+        if let Some((sy, base_y, moved)) = self.island.as_ref().and_then(|i| i.move_y) {
+            let mut pt = POINT::default();
+            unsafe { let _ = GetCursorPos(&mut pt); }
+            let delta_px = pt.y - sy;
+            if moved || delta_px.abs() >= 6 {
+                if let Some(i) = &mut self.island { i.move_y = Some((sy, base_y, true)); }
+                let cur_h = self.island.as_ref().map_or(32.0, |i| i.cur.1);
+                let max_y = ((self.screen.bottom - self.screen.top) as f32 / self.scale - cur_h - 80.0).clamp(40.0, 400.0);
+                let mut ny = (base_y + delta_px as f32 / self.scale).clamp(0.0, max_y);
+                if ny <= 8.0 { ny = 0.0; }
+                self.cfg.isle_y = ny.round();
+                self.untimer(T_ISLE);
+                self.island_draw();
+                self.isle_beat();
+            }
+            return;
+        }
         let Some(i) = &mut self.island else { return };
         if i.slide {
             let m = i.surf.to_logical(x, y);
@@ -1948,9 +1994,17 @@ impl App {
         if redraw || line { self.island_draw(); }
     }
     pub fn island_leave(&mut self) {
-        if let Some(i) = &mut self.island { if i.drag.is_some() || i.slide { return; } i.mouse = None; }
+        if let Some(i) = &mut self.island { if i.drag.is_some() || i.slide || i.move_y.is_some() { return; } i.mouse = None; }
         self.timer(T_ISLE, 450);
         if self.isle_line() { self.island_draw(); }
+    }
+    pub fn island_cancel(&mut self) {
+        if let Some(i) = &mut self.island {
+            i.move_y = None;
+            i.slide = false;
+            i.drag = None;
+            i.grab = None;
+        }
     }
     /// 停留 → 展开；离开 → 收起
     pub fn island_settle(&mut self) {
@@ -1969,7 +2023,8 @@ impl App {
         let mut p = POINT::default();
         unsafe { let _ = GetCursorPos(&mut p); }
         let s = &i.surf;
-        // 固定展开；或者设成点击才展开
+        // 固定展开；或者设成点击才展开；正在拖动位置时不动
+        if i.move_y.is_some() { return; }
         if i.open && (self.isle.keep || i.drag.is_some() || i.slide) { return; }
         let click = press && !i.open && !line;
         if click { return; }
@@ -2007,6 +2062,16 @@ impl App {
     }
     pub fn is_isle(&self, h: isize) -> bool { self.island.as_ref().is_some_and(|i| i.surf.hwnd.0 as isize == h) }
     pub fn island_up(&mut self, b: u8, x: i32, y: i32) {
+        if let Some((_, _, moved)) = self.island.as_mut().and_then(|i| i.move_y.take()) {
+            unsafe { let _ = ReleaseCapture(); }
+            if moved {
+                if let Some(i) = &mut self.island { i.grab = None; }
+                self.save_cfg();
+                self.draw_prefs();
+                self.timer(T_ISLE, 450);
+                return;
+            }
+        }
         let Some(i) = &mut self.island else { return };
         i.grab = None;
         let (vol, k) = (std::mem::take(&mut i.slide), i.drag.take());
@@ -2036,8 +2101,15 @@ impl App {
             (1, d) => {
                 let Some(m) = self.isle_menu(match d { Some(Do::Page(a) | Do::Side(a)) => a, _ => self.stage().0 }) else { return };
                 let w = (self.screen.right - self.screen.left) as f32 / self.scale;
-                // 顶栏在底部时菜单也要出现在岛的下面
-                let at = if self.cfg.low() { popup::At::Point(w / 2.0 - 100.0, 44.0) } else { popup::At::Below(w / 2.0 - 100.0) };
+                // 顶栏在底部或岛下移后菜单也要贴着岛的下方展开
+                let at = if self.cfg.isle_y > 0.5 {
+                    let top_y = self.island.as_ref().map(|i| (i.surf.y - self.screen.top) as f32 / self.scale + i.cur.1 + 8.0).unwrap_or(44.0 + self.cfg.isle_y);
+                    popup::At::Point(w / 2.0 - 100.0, top_y)
+                } else if self.cfg.low() {
+                    popup::At::Point(w / 2.0 - 100.0, 44.0)
+                } else {
+                    popup::At::Below(w / 2.0 - 100.0)
+                };
                 self.toggle(popup::Kind::Menu(m), at);
             }
             _ => {}
@@ -2073,6 +2145,12 @@ impl App {
         };
         let lead = self.act_key(a);
         let mut m = vec![popup::mi(t!("island.timer5"), Act::Isle(Do::Timer(300))), popup::mi(t!("island.timer25"), Act::Isle(Do::Timer(1500))), popup::mi(t!("island.watch"), Act::Isle(Do::Watch)), popup::sep()];
+        m.extend([
+            popup::mi("位置：顶部默认 (0px)", Act::Isle(Do::SetY(0))).check(self.cfg.isle_y < 1.0),
+            popup::mi("位置：避开浏览器标签 (+44px)", Act::Isle(Do::SetY(44))).check((self.cfg.isle_y - 44.0).abs() < 4.0),
+            popup::mi("位置：避开地址栏 (+88px)", Act::Isle(Do::SetY(88))).check((self.cfg.isle_y - 88.0).abs() < 4.0),
+            popup::sep(),
+        ]);
         if lead.is_some() { m.extend([popup::mi(t!("island.lead"), Act::Isle(Do::Lead(a))).check(lead == self.isle.lead), popup::sep()]); }
         if let Some((t, act)) = hush { m.extend([popup::mi(&t, act), popup::sep()]); }
         m.extend(self.plugin_menu(k));

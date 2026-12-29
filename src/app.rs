@@ -1387,6 +1387,7 @@ impl App {
         self.sync_dock();
         self.plug_sync();
         if n.isle_multi != old.isle_multi { self.island_update(); }
+        if (n.isle_y - old.isle_y).abs() > 0.1 { self.island_draw(); self.isle_beat(); }
         if n.desk_ink != old.desk_ink { self.layer_redraw(); }
         if glass != (self.g.has_glass(), crate::lens::on()) {
             self.tray_drag_cancel();
@@ -2654,6 +2655,7 @@ impl App {
                 else if self.is_pop(h) && (self.grip_drop() || self.apps_drag_cancel(false)) {}
                 else if h == self.bar.surf.hwnd.0 as isize { self.bar_lost(); }
                 else if h == self.dock.surf.hwnd.0 as isize { self.dock_lost(); }
+                else if self.is_isle(h) { self.island_cancel(); }
             }
             Ev::Drop(h, f, x, y) => if self.shelf_drop(h, f.clone()) {} else if self.bin_drop(h, f.clone()) {} else if self.note_drop(h, f.clone()) {} else if self.folder_drop(h, f.clone()) {} else if h == self.dock.surf.hwnd.0 as isize { self.dock_drop(f, x, y) } else { self.isle_drop(f) },
             Ev::Over(h, x, y) => { if self.bin_drag_over(h) { return; } if self.folder_drag_over(h) { return; } self.drag_over(h, x, y); }

@@ -156,7 +156,7 @@ opts! {
         apps_alpha = 0.80, 0.0, 1.0; apps_radius = 0.0, 0.0, 40.0; apps_w = 760.0, 480.0, 1600.0; apps_h = 540.0, 360.0, 1200.0; apps_icon = 52.0, 32.0, 80.0;
         group_icon = 48.0, 32.0, 80.0; group_gap = 12.0, 0.0, 36.0; group_radius = 0.45, 0.0, 1.0; group_alpha = 0.82, 0.0, 1.0;
         switcher_w = 208.0, 140.0, 320.0; switcher_cols = 5.0, 2.0, 8.0; switcher_rows = 3.0, 1.0, 6.0; switcher_gap = 10.0, 4.0, 24.0; switcher_alpha = 0.80, 0.0, 1.0; switcher_radius = 0.0, 0.0, 32.0; switcher_delay = 180.0, 50.0, 500.0;
-        edge = 1.0, 0.0, 1.6; shadow = 1.0, 0.0, 2.0; shadow_dist = 1.0, 0.0, 3.0; shadow_angle = 90.0, 0.0, 360.0; lens_power = 1.0, 0.0, 2.0; speed = 1.0, 0.5, 2.0; ui_scale = 1.0, 0.75, 1.5;
+        edge = 1.0, 0.0, 1.6; shadow = 1.0, 0.0, 2.0; shadow_dist = 1.0, 0.0, 3.0; shadow_angle = 90.0, 0.0, 360.0; lens_power = 1.0, 0.0, 2.0; isle_y = 0.0, 0.0, 400.0; speed = 1.0, 0.5, 2.0; ui_scale = 1.0, 0.75, 1.5;
     }
     pick {
         style = FROST, 4; bar_style = 0, 5; theme = 0, 4; bar_ink = 0, 3; bar_max = 0, 4; align = 1, 3; middle = 0, 3; logo = 0, 6; toast_pos = 0, 4;

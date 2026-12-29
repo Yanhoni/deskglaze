@@ -2487,6 +2487,8 @@ impl App {
         else if x.joins() && self.plugins.isle().is_none() { r.note(t!("set.isle.need")); }
         if x.id == plugin::ISLE {
             r.switch(t!("set.isle.multi"), t!("set.isle.multi.sub"), self.cfg.isle_multi, Act::Toggle("isle_multi"));
+            r.slide("垂直下移", "isle_y", |v| format!("{v:.0} px"));
+            r.note("网页未全屏时可向下挪开以避开浏览器标签栏，也可直接按住灵动岛上下拖动。");
             let smart = self.cfg.val(plugin::ISLE, plugin::ISLE_SMART) != Some("0");
             r.switch(t!("set.isle.smart"), t!("set.isle.smart.sub"), smart, Act::PlugSet(plugin::ISLE_SMART.into(), if smart { "0" } else { "1" }.into()));
             self.isle_order(r);

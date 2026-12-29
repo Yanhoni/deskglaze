@@ -2527,6 +2527,9 @@ impl App {
                     self.home(|a| { a.shelf_redraw(); a.note_draw_all(); a.folder_draw_all(); a.music_draw(); });
                 } else if *k == "explorer_alpha" {
                     self.sync_explorer_glass();
+                } else if *k == "isle_y" {
+                    self.home(|a| { a.island_draw(); a.isle_beat(); });
+                    return self.row_soon(k);
                 } else if matches!(*k, "alpha" | "blur" | "edge" | "shadow" | "shadow_dist" | "shadow_angle" | "lens_power") {
                     self.home(|a| { a.shelf_redraw(); a.note_draw_all(); a.folder_draw_all(); a.music_draw(); a.layer_redraw(); });
                 }
