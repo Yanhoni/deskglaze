@@ -1583,8 +1583,8 @@ impl App {
                     .flatten();
                 let act = wins.contains(&self.fg) && !unsafe { IsIconic(tasks::hw(self.fg)) }.as_bool();
                 let prev = self.dock.last_click.as_ref().filter(|(k, _, _)| *k == it.key).map(|(_, kind, t)| (*kind, t.elapsed().as_millis()));
-                // 别的屏上的窗口只切过去，不从这边把它最小化
-                match decide_click(wins.len(), act, tray_hit.is_some(), shift, self.cfg.click_min && far.is_empty(), (self.cfg.click_gap * 1000.0).round() as u128, prev) {
+                // 跨屏切过去且已在前台时，再点一下同样遵循「再次点击最小化」
+                match decide_click(wins.len(), act, tray_hit.is_some(), shift, self.cfg.click_min, (self.cfg.click_gap * 1000.0).round() as u128, prev) {
                     ClickAct::Launch => {
                         if !shift { self.dock.last_click = Some((it.key.clone(), ClickKind::Launch, Instant::now())); }
                         self.start_app(it);
