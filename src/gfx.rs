@@ -325,7 +325,7 @@ impl Gfx {
     pub fn fg2(&self) -> C {
         if let Some(c) = self.desktop_ink.get() { return rgba(c, 0.68); }
         if self.pal > 0 && self.ink.get() == 0 { return rgba(self.duo().1, 0.64); }
-        if self.lit() { rgba(0xFFFFFF, 0.60) } else { rgba(0x000000, 0.64) }
+        if self.lit() { rgba(0xFFFFFF, 0.70) } else { rgba(0x000000, 0.64) }
     }
     pub fn tint(&self, style: u8, alpha: f32) -> C {
         use crate::config::*;
@@ -350,7 +350,7 @@ impl Gfx {
     /// 面板里的卡片：液态、透明材质下更薄，让背景透得出来
     pub fn card(&self) -> C {
         let thin = matches!(self.now(), crate::config::LIQUID | crate::config::CLEAR);
-        if self.dark { rgba(0xFFFFFF, if thin { 0.12 } else { 0.10 }) } else { rgba(0xFFFFFF, if thin { 0.36 } else { 0.55 }) }
+        if self.lit() { rgba(0xFFFFFF, if thin { 0.12 } else { 0.10 }) } else { rgba(0xFFFFFF, if thin { 0.36 } else { 0.55 }) }
     }
     /// 控件凹槽：滑轨、分段、输入框
     pub fn track(&self) -> C {

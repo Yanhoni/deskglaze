@@ -361,6 +361,8 @@ pub struct Popup {
     pub base: R,
     /// 从设置窗口里打开的：关闭时焦点还给它（App::fg 只记别的应用的窗口）
     from: isize,
+    /// 自适应文字色：0 跟随主题，1 浅色文字（深色背景），2 深色文字（浅色背景）
+    pub ink: u8,
     /// 用方向键选行时鼠标在哪；重画后系统会补发移动消息，位置没变的不算
     skip_move: Option<(i32, i32)>,
 }
@@ -403,7 +405,7 @@ impl Popup {
     pub fn new(kind: Kind, surf: Surface, at: At) -> Popup {
         let go = crate::glide::Glide::default();
         go.still.set(!crate::fade::on());
-        Popup { quiet: kind.quiet(), kind, surf, at, go, stale: false, bit: false, tall: Default::default(), hits: vec![], mouse: (-1.0, -1.0), scroll: 0.0, tab: 0, max: 0.0, glance: None, glancing: 0, pull: None, query: String::new(), month: 0, prefs_pressed: false, moved: None, drag: None, slid: None, sent: None, carry: None, apps_drag: None, apps_drag_cancel: false, grip: None, folder: None, folder_scroll: 0.0, folder_max: 0.0, tip_key: String::new(), tip_ready: false, sel_all: false, child: None, child_at: None, thumbs: vec![], fade: crate::fade::Fade::new(), sel: 0, page: None, pick: 0, shop: String::new(), plug: String::new(), focus: None, draft: None, min: false, zoom: false, grab: (0, 0), back: at, sec: 0, find: String::new(), found: vec![], finding: false, base: R::new(0.0, 0.0, 0.0, 0.0), from: 0, skip_move: None }
+        Popup { quiet: kind.quiet(), kind, surf, at, go, stale: false, bit: false, tall: Default::default(), hits: vec![], mouse: (-1.0, -1.0), scroll: 0.0, tab: 0, max: 0.0, glance: None, glancing: 0, pull: None, query: String::new(), month: 0, prefs_pressed: false, moved: None, drag: None, slid: None, sent: None, carry: None, apps_drag: None, apps_drag_cancel: false, grip: None, folder: None, folder_scroll: 0.0, folder_max: 0.0, tip_key: String::new(), tip_ready: false, sel_all: false, child: None, child_at: None, thumbs: vec![], fade: crate::fade::Fade::new(), sel: 0, page: None, pick: 0, shop: String::new(), plug: String::new(), focus: None, draft: None, min: false, zoom: false, grab: (0, 0), back: at, sec: 0, find: String::new(), found: vec![], finding: false, base: R::new(0.0, 0.0, 0.0, 0.0), from: 0, ink: 0, skip_move: None }
     }
     /// 内容换成了 id 这一页：view 里接下来画的整块淡入。返回进度，小于 1 时画完要 unlayer
     pub fn turn(&self, g: &Gfx, id: &str, view: R) -> f32 {
@@ -791,6 +793,7 @@ impl App {
             p.at = at;
             p.back = at;
             p.from = if self.switcher.prev_fg != 0 { self.switcher.prev_fg } else { from };
+            p.ink = 0;
             p.min = false;
             p.scroll = 0.0;
             p.max = 0.0;
@@ -1400,6 +1403,7 @@ impl App {
             let look = self.pop_look(&p.kind);
             hits.clear();
             let mut all_ok = true;
+            self.g.ink.set(p.ink);
             for (idx, dr) in parts.iter().enumerate() {
                 let clip = p.surf.aligned_part(*dr).unwrap_or(*dr);
                 self.switcher.paint_clip.set(Some(clip));
@@ -1413,6 +1417,7 @@ impl App {
                     break;
                 }
             }
+            self.g.ink.set(0);
             self.switcher.paint_clip.set(None);
             self.switcher.want_hits.set(true);
             if all_ok {
@@ -1438,6 +1443,16 @@ impl App {
         let mut look = self.pop_look(&p.kind);
         // 铺满时没有边缘，液态玻璃的亮边和折射没有意义
         if full && look.0 == crate::config::LIQUID { look.0 = crate::config::FROST; p.surf.liquid.set(false); }
+        // 半透明面板首次弹出时采样下方实际亮度，深色网页/窗口上自动切白字，浅色壁纸上自动切深字
+        if matches!(p.kind, Kind::Settings) || look.0 == crate::config::SOLID || look.1 >= 0.72 {
+            p.ink = 0;
+        } else if !p.surf.shown.get() && !cfg!(feature = "shot") {
+            let pad = if full { 0 } else { (M * s) as i32 };
+            let sample_r = RECT { left: dst_x + pad, top: dst_y + pad, right: dst_x + dst_w - pad, bottom: dst_y + dst_h - pad };
+            if let Some(bg_lum) = crate::wall::sample_region_lum(sample_r) {
+                p.ink = adaptive_ink(bg_lum, self.g.tint(look.0, look.1));
+            }
+        }
         let (blur, op) = (look.0 < crate::config::CLEAR, if look.0 == crate::config::LIQUID { self.g.blur.max(0.75) } else { 1.0 });
         // 通知中心由一张张分离的卡片组成，没有整块底板
         let loose = matches!(p.kind, Kind::Notes);
@@ -1452,6 +1467,7 @@ impl App {
             g.plate(plate, rad, look);
             g.finish.set(was);
         };
+        self.g.ink.set(p.ink);
         let defer_show = matches!(p.kind, Kind::Switcher) && !p.surf.shown.get() && !cfg!(feature = "shot");
         if defer_show {
             let ok = p.surf.draw_hidden(&self.g, 255, |g| {
@@ -1459,17 +1475,20 @@ impl App {
                 self.content(g, p, &mut hits, &mut thumbs);
             });
             if !ok {
+                self.g.ink.set(0);
                 self.switcher.open_outcome.set(crate::switcher::OpenOutcome::Failed);
                 self.g.look.set(255);
                 return;
             }
             if self.switcher_cancelled_pending() {
+                self.g.ink.set(0);
                 self.switcher.open_outcome.set(crate::switcher::OpenOutcome::Cancelled);
                 self.g.look.set(255);
                 p.hits = hits;
                 return;
             }
             if !crate::winkey::alt_still_down() || self.switcher_up_queued(self.switcher.session_id) {
+                self.g.ink.set(0);
                 self.switcher.open_outcome.set(crate::switcher::OpenOutcome::DeferCommit);
                 self.g.look.set(255);
                 p.hits = hits;
@@ -1485,6 +1504,7 @@ impl App {
                 self.content(g, p, &mut hits, &mut thumbs);
             });
             if !ok {
+                self.g.ink.set(0);
                 self.switcher.draw_failed.set(true);
                 self.g.look.set(255);
                 return;
@@ -1497,6 +1517,7 @@ impl App {
                 self.content(g, p, &mut hits, &mut thumbs);
             });
         }
+        self.g.ink.set(0);
         if loose { let c = self.cards.borrow(); p.surf.glass_cards(if blur { &c } else { &[] }, op); }
         self.g.look.set(255);
         p.hits = hits;
@@ -4009,6 +4030,12 @@ fn pid_popup_window(pid: u32, wins: &[tasks::Win]) -> Option<(HWND, bool)> {
     ctx.best
 }
 
+pub(crate) fn adaptive_ink(bg_lum: f32, tint: C) -> u8 {
+    let tint_lum = 0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b;
+    let eff = bg_lum.clamp(0.0, 1.0) * (1.0 - tint.a.clamp(0.0, 1.0)) + tint_lum * tint.a.clamp(0.0, 1.0);
+    if eff < 0.50 { 1 } else { 2 }
+}
+
 pub fn days(y: i32, m: i32) -> i32 {
     match m { 2 => if y % 4 == 0 && y % 100 != 0 || y % 400 == 0 { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
 }
@@ -4301,5 +4328,14 @@ mod tests {
         assert!(is_recent_system_note(&sys, now));
         assert!(!is_recent_system_note(&old, now));
         assert!(!is_recent_system_note(&loc, now));
+    }
+    #[test]
+    fn adaptive_popup_ink_handles_dark_and_light_backdrops() {
+        let light_tint = rgba(0xF6F6F8, 0.20);
+        let dark_tint = rgba(0x1E1E20, 0.20);
+        assert_eq!(adaptive_ink(0.05, light_tint), 1);
+        assert_eq!(adaptive_ink(0.90, light_tint), 2);
+        assert_eq!(adaptive_ink(0.95, dark_tint), 2);
+        assert_eq!(adaptive_ink(0.10, dark_tint), 1);
     }
 }

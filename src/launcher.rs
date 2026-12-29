@@ -926,7 +926,7 @@ impl App {
         let in_view = my >= top && my < bot;
         let rad = if compact { 8.0 } else { 9.0 };
         let f = if compact { 12.0 } else { 13.0 };
-        let bg = if g.dark { rgba(0x1E1E22, 0.92) } else { rgba(0xFFFFFF, 0.94) };
+        let bg = if g.lit() { rgba(0x1E1E22, 0.92) } else { rgba(0xFFFFFF, 0.94) };
         g.fill(r, rad, bg);
         g.stroke(r.inset(0.5), rad, g.accent, 1.4);
 
@@ -1216,13 +1216,13 @@ impl App {
 
             // 文件夹圆角方块底板
             let rad = q.w * 0.22;
-            let bg = if g.dark { rgba(0xFFFFFF, 0.14 * op) } else { rgba(0xFFFFFF, 0.62 * op) };
-            let bd = if g.dark { rgba(0xFFFFFF, 0.20 * op) } else { rgba(0x000000, 0.10 * op) };
+            let bg = if g.lit() { rgba(0xFFFFFF, 0.14 * op) } else { rgba(0xFFFFFF, 0.62 * op) };
+            let bd = if g.lit() { rgba(0xFFFFFF, 0.20 * op) } else { rgba(0x000000, 0.10 * op) };
             g.fill(q, rad, bg);
             g.stroke(q.inset(0.5), rad, bd, 0.8);
 
             if ids.is_empty() {
-                g.glyph(0xE8B7, q, q.w * 0.42, rgba(if g.dark { 0xFFFFFF } else { 0x3A3A3C }, 0.38 * op));
+                g.glyph(0xE8B7, q, q.w * 0.42, rgba(if g.lit() { 0xFFFFFF } else { 0x3A3A3C }, 0.38 * op));
             } else {
                 let pad = q.w * 0.10;
                 let igap = q.w * 0.08;
@@ -1304,10 +1304,10 @@ impl App {
 
             // 纯净无黑影卡片底板 + 细腻边缘高光（避免半透明时卡片背面发灰及外圈台阶阴影）
             if ga > 0.005 {
-                let fill_c = if g.dark { rgba(0x28282E, ga * 0.94) } else { rgba(0xFFFFFF, ga * 0.94) };
+                let fill_c = if g.lit() { rgba(0x28282E, ga * 0.94) } else { rgba(0xFFFFFF, ga * 0.94) };
                 g.fill(card, crad, fill_c);
-                let inner_c = if g.dark { rgba(0xFFFFFF, 0.14 * ga.max(0.25)) } else { rgba(0xFFFFFF, 0.65 * ga.max(0.25)) };
-                let outer_c = if g.dark { rgba(0xFFFFFF, 0.10 * ga.max(0.25)) } else { rgba(0x000000, 0.06 * ga.max(0.25)) };
+                let inner_c = if g.lit() { rgba(0xFFFFFF, 0.14 * ga.max(0.25)) } else { rgba(0xFFFFFF, 0.65 * ga.max(0.25)) };
+                let outer_c = if g.lit() { rgba(0xFFFFFF, 0.10 * ga.max(0.25)) } else { rgba(0x000000, 0.06 * ga.max(0.25)) };
                 g.stroke(card.inset(0.5), (crad - 0.5).max(0.0), inner_c, 0.8);
                 g.stroke(card.inset(-0.4), crad + 0.4, outer_c, 0.7);
             }
@@ -1536,7 +1536,7 @@ impl App {
                 let card = r.inset(if *rows { 2.0 } else { 5.0 });
                 let rad = if *rows { 9.0 } else { 13.0 };
                 for (dd, a) in [(3.5, 0.09), (1.5, 0.14)] { g.fill(R::new(card.x - dd, card.y - dd + 1.5, card.w + 2.0 * dd, card.h + 2.0 * dd), rad + dd, rgba(0, a)); }
-                g.fill(card, rad, if g.dark { rgba(0x2E2E33, 0.84) } else { rgba(0xFAFAFC, 0.88) });
+                g.fill(card, rad, if g.lit() { rgba(0x2E2E33, 0.84) } else { rgba(0xFAFAFC, 0.88) });
                 g.stroke(card, rad, g.accent, 1.3);
                 let q = if *rows { R::new(r.x + 10.0, r.y + (r.h - ic) / 2.0, *ic, *ic) } else { R::new(r.x + (r.w - ic) / 2.0, r.y + 11.0, *ic, *ic) };
                 self.app_icon(g, item, q, 0.96);
@@ -1577,8 +1577,8 @@ impl App {
         let b = R::new(x, y, pw, ph);
         let rad = g.soft(8.0).min(12.0);
         for (d, a) in [(2.5, 0.08), (1.0, 0.12)] { g.fill(R::new(b.x - d, b.y - d + 1.0, b.w + 2.0 * d, b.h + 2.0 * d), rad + d, rgba(0, a)); }
-        g.fill(b, rad, if g.dark { rgba(0x2B2B2E, 0.97) } else { rgba(0xFCFCFE, 0.98) });
-        g.stroke(b.inset(0.5), rad, if g.dark { rgba(0xFFFFFF, 0.20) } else { rgba(0, 0.12) }, 0.8);
+        g.fill(b, rad, if g.lit() { rgba(0x2B2B2E, 0.97) } else { rgba(0xFCFCFE, 0.98) });
+        g.stroke(b.inset(0.5), rad, if g.lit() { rgba(0xFFFFFF, 0.20) } else { rgba(0, 0.12) }, 0.8);
         if lines.len() <= 1 {
             g.text(&lines[0], R::new(b.x + 10.0, b.y, tw + 2.0, b.h), 12.0, false, Al::L, g.fg());
         } else {

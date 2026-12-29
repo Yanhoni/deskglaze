@@ -351,7 +351,9 @@ impl App {
         let own = h != 0 && taskbar::pid_of(f) == std::process::id();
         let shell = h == 0 || is_shell(&tasks::class_of(f));
         let zoomed = unsafe { IsZoomed(f) }.as_bool();
-        if !own && !shell && !(zoomed && maximized_can_fill(&self.cfg)) && covers(rect(h), self.screen, zoomed) { return h; }
+        let st = unsafe { GetWindowLongW(f, GWL_STYLE) as u32 };
+        let framed = st & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0;
+        if !own && !shell && !(zoomed && framed && maximized_can_fill(&self.cfg)) && covers(rect(h), self.screen, zoomed) { return h; }
         // 焦点去了别的屏：这里的全屏窗口还在最上面就保持，免得点一下副屏顶栏就盖到视频上
         let k = self.full_win;
         if self.rest.is_empty() || k == 0 || !shell && mon_of(h) == self.mon { return 0; }

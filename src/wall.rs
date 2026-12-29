@@ -338,6 +338,34 @@ pub fn sample_screen_lum(r: RECT) -> Option<f32> {
     LIVE_LUM.store((l * 1000.0).round() as u32, Relaxed);
     Some(l)
 }
+/// 采样屏幕任意矩形区域下的实际可见亮度（0..1，含窗口与壁纸），用于半透明面板自适应黑白文字。
+pub fn sample_region_lum(r: RECT) -> Option<f32> {
+    use windows::Win32::Graphics::Gdi::GetPixel;
+    let w = (r.right - r.left).max(0);
+    let h = (r.bottom - r.top).max(0);
+    if w < 16 || h < 16 { return None; }
+    let mut vals: Vec<f32> = Vec::with_capacity(9);
+    unsafe {
+        let sd = GetDC(None);
+        if sd.0.is_null() { return None; }
+        for fy in [0.20f32, 0.50, 0.80] {
+            let y = r.top + (h as f32 * fy) as i32;
+            for fx in [0.20f32, 0.50, 0.80] {
+                let x = r.left + (w as f32 * fx) as i32;
+                let cref = GetPixel(sd, x, y);
+                if cref.0 == 0xFFFF_FFFF { continue; }
+                let rr = (cref.0 & 0xFF) as f32 / 255.0;
+                let gg = ((cref.0 >> 8) & 0xFF) as f32 / 255.0;
+                let bb = ((cref.0 >> 16) & 0xFF) as f32 / 255.0;
+                vals.push(lum(bb, gg, rr));
+            }
+        }
+        ReleaseDC(None, sd);
+    }
+    if vals.is_empty() { return None; }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    Some(vals[vals.len() / 2])
+}
 /// 几行像素里仅在可见水平区间 `spans`（各自向内缩进 2px 避开遮挡边沿）内的代表色：
 /// 每行按亮度取中位数避开文字和图标；再取各行里居中的，避开 Edge 地址栏蓝框这类横贯的细边
 fn typical_in(px: &[u8], w: usize, x0: i32, spans: &[(i32, i32)]) -> Option<u32> {
