@@ -29,6 +29,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const state = Object.create(null);
 const AUTO = 60, MANUAL = 15;
+const MISSING_BACKOFF = 600;
 let help = false, shown = false, selectedId = null, redrawTimer;
 let screen = null;
 const wState = Object.assign({x: 64, y: 108, k: 1, hidden: false}, (desk.storage && desk.storage.get('widget')) || {});
@@ -522,9 +523,10 @@ async function readGemini() {
   const limits = convertGemini(r);
   return limits ? {status: 'ok', at: now(), limits} : {status: 'unavailable'};
 }
-async function read(p, pause) {
+async function read(p, pause, force) {
   const s = state[p.id], ts = now();
   if (s.busy || (ts >= s.last && ts - s.last < pause)) return;
+  if (!force && (s.sample.status === 'missing' || s.sample.status === 'setup') && ts >= s.last && ts - s.last < MISSING_BACKOFF) return;
   s.busy = true; s.last = ts;
   try {
     let a;
@@ -540,21 +542,21 @@ async function read(p, pause) {
   } catch (e) { s.sample = {status: failureKind(e && e.message ? e.message : e)}; }
   finally { s.busy = false; draw(); }
 }
-function refresh(pause) {
-  for (const p of services) read(p, pause);
+function refresh(pause, force) {
+  for (const p of services) read(p, pause, force);
   draw();
 }
 
 function handleTap(hits, text) {
   const h = hitTest(hits, text);
   if (!h) return;
-  if (h.act === 'refresh') refresh(MANUAL);
+  if (h.act === 'refresh') refresh(MANUAL, true);
   else if (h.act === 'setup') { help = !help; draw(); }
   else if (h.act === 'pick') { selectedId = selectedId === h.id ? null : h.id; draw(); }
 }
 
 desk.on('act', ({act, text}) => {
-  if (act === 'refresh') refresh(MANUAL);
+  if (act === 'refresh') refresh(MANUAL, true);
   else if (act === 'setup') { help = !help; draw(); }
   else if (act === 'isle_tap') handleTap(lastIsleHits, text);
   else if (act === 'panel_tap') handleTap(lastPanelHits, text);
@@ -595,7 +597,7 @@ desk.on('layer', e => {
       saveWidget();
       draw();
     } else if (widgetRefreshBox && lx >= widgetRefreshBox.x && lx <= widgetRefreshBox.x + widgetRefreshBox.w && ly >= widgetRefreshBox.y && ly <= widgetRefreshBox.y + widgetRefreshBox.h) {
-      refresh(MANUAL);
+      refresh(MANUAL, true);
     }
   }
 });
@@ -605,9 +607,9 @@ desk.on('space', v => {
   screen = v;
   if (!was || was.w !== v.w || was.h !== v.h) draw();
 });
-desk.on('show', () => { shown = true; refresh(120); });
+desk.on('show', () => { shown = true; refresh(120, false); });
 desk.on('hide', () => { shown = false; help = false; selectedId = null; draw(); });
 desk.on('theme', draw);
 desk.on('set', draw);
-setInterval(() => refresh(MANUAL), AUTO * 1000);
-refresh(0);
+setInterval(() => refresh(MANUAL, false), AUTO * 1000);
+refresh(0, true);

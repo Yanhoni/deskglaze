@@ -7,7 +7,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const BIN = 8;      // 积雪一格多宽
 const STRIPS = 6;   // 天空分几块画：窗口占着的地方不用画
 const PILES = 9;    // 最多几处积雪，加上天空一共不超过 16 块图层
-const FPS = 20;
+const FPS = 15;
 
 let space = null, sky = [], tops = [], flakes = [], strips = [], timer = 0, last = 0, wind = 0, born = 0, soft = 0;
 /** 每个落脚处的积雪：id → { x, y, w, d: 每格多厚, drawn } */

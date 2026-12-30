@@ -962,6 +962,94 @@ impl App {
         let fell = crate::lens::recover(&mut cfg);
         if cfg.first_run {
             cfg.pins = import_pins();
+            // 布局与交互预设（与主力机开箱体验一致，不含任何个人路径或密钥）
+            cfg.o.bar = false;
+            cfg.o.dock = true;
+            cfg.o.dock_tray = true;
+            cfg.o.autohide = true;
+            cfg.o.hide_when = 2;
+            cfg.o.dock_float = false;
+            cfg.o.wins_here = true;
+            cfg.o.wins_jump = true;
+            cfg.o.click_min = true;
+            cfg.o.dim = true;
+            cfg.o.badges = true;
+            cfg.o.update = false;
+            // 桌面组件与灵动岛
+            cfg.o.shelf = true;
+            cfg.o.desk_bin = true;
+            cfg.o.desk_note = true;
+            cfg.o.explorer_glass = true;
+            cfg.o.isle_multi = true;
+            cfg.o.isle_y = 42.0;
+            cfg.o.shelf_ink_auto = true;
+            cfg.o.glass_tint_auto = true;
+            // 浅色通透液态玻璃视觉预设
+            cfg.o.theme = 1;
+            cfg.o.style = crate::config::LIQUID;
+            cfg.o.bar_style = 3;
+            cfg.o.panel_style = 1;
+            cfg.o.apps_style = 1;
+            cfg.o.palette = 5;
+            cfg.o.accent = 0x7AA2F7;
+            cfg.o.glass_tint = 0x182238;
+            cfg.o.shelf_ink = 0xFFD60A;
+            cfg.o.alpha = 0.06;
+            cfg.o.blur = 0.55;
+            cfg.o.bar_alpha = 0.0;
+            cfg.o.shelf_alpha = 0.20;
+            cfg.o.shelf_icon = 36.0;
+            cfg.o.bin_alpha = 0.05;
+            cfg.o.bin_size = 126.0;
+            cfg.o.explorer_alpha = 0.80;
+            cfg.o.panel_alpha = 0.15;
+            cfg.o.panel_radius = 4.0;
+            cfg.o.apps_alpha = 0.20;
+            cfg.o.apps_radius = 0.0;
+            cfg.o.apps_tab = 0;
+            cfg.o.edge = 0.1;
+            cfg.o.shadow = 0.2;
+            cfg.o.shadow_dist = 3.0;
+            cfg.o.shadow_angle = 90.0;
+            cfg.o.lens = false;
+            cfg.o.lens_power = 1.65;
+            cfg.o.radius = 0.42;
+            cfg.o.margin = 7.0;
+            cfg.o.dot_style = 2;
+            // 快捷键
+            cfg.hotkeys = vec![crate::config::Hotkey {
+                keys: "win".into(),
+                target: ":apps".into(),
+                args: String::new(),
+            }];
+            // 内置插件与默认参数
+            cfg.plugins = crate::bundled::DEFAULT_PLUGINS.iter().map(|s| (*s).to_string()).collect();
+            cfg.plug_order = crate::bundled::DEFAULT_PLUGIN_ORDER.iter().map(|s| (*s).to_string()).collect();
+            for (p, k, v) in [
+                ("island", "shape", "1"),
+                ("island", "look", "1"),
+                ("island", "idle", "1"),
+                ("island", "left", "1"),
+                ("island", "right", "3"),
+                ("island", "show", "{lyric}"),
+                ("island", "clip", "1"),
+                ("island", ":video", "1"),
+                ("island", "note", "1"),
+                ("island", "size", "0"),
+                ("island", "blend", "0"),
+                ("island", "lines", "5"),
+                ("island", ":order", ":music,quota-island,pomodoro"),
+                ("quota-island", "metric", "remain"),
+                ("quota-island", "where", "both"),
+                ("quota-island", "style", "classic"),
+                ("quota-island", "darkpop", "0"),
+                ("ports", "bar", "300"),
+                ("ports", "all", "1"),
+                ("dock-clock", "time", "{time:h:mm}"),
+                ("dock-clock", "date", "{time:d日 ddd}"),
+            ] {
+                cfg.put(p, k, v.into());
+            }
             cfg.save();
         }
         crate::catalog::recover(&crate::config::dir());
@@ -1568,7 +1656,7 @@ impl App {
         static STATE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
         {
             let guard = STATE.lock().unwrap();
-            if guard.is_some_and(|(t, _)| t.elapsed().as_millis() < 2500) { return; }
+            if guard.is_some_and(|(t, _)| t.elapsed().as_millis() < 4500) { return; }
         }
         let Some(l) = crate::wall::sample_screen_lum(self.screen) else { return };
         let changed = {

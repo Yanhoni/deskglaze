@@ -295,41 +295,75 @@ pub fn live_lum() -> Option<f32> {
 /// 只从真正露出来的桌面壁纸窗口（Progman / WorkerW）采样像素估算亮度（<0.5ms，兼容 Wallpaper Engine 动态壁纸），
 /// 自动跳过浏览器、设置窗口、全屏应用或 DeskGlaze 卡片等遮挡区域，绝不会被黑色网站/窗口误判。
 pub fn sample_screen_lum(r: RECT) -> Option<f32> {
-    use windows::Win32::Graphics::Gdi::GetPixel;
     use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT};
     let w = (r.right - r.left).max(0);
     let h = (r.bottom - r.top).max(0);
     if w < 64 || h < 64 { return None; }
-    let mut vals: Vec<f32> = Vec::with_capacity(12);
+    let mut exposed: Vec<(f32, f32)> = Vec::with_capacity(12);
     unsafe {
-        let sd = GetDC(None);
-        if sd.0.is_null() { return None; }
         let mut buf = [0u16; 32];
         for fy in [0.10f32, 0.28, 0.50] {
             let y = r.top + (h as f32 * fy) as i32;
             for fx in [0.06f32, 0.28, 0.52, 0.74] {
                 let x = r.left + (w as f32 * fx) as i32;
-                let pt = POINT { x, y };
-                let hw = WindowFromPoint(pt);
+                let hw = WindowFromPoint(POINT { x, y });
                 if hw.0.is_null() { continue; }
                 let root = GetAncestor(hw, GA_ROOT);
                 let target = if !root.0.is_null() { root } else { hw };
                 let n = GetClassNameW(target, &mut buf);
                 if n != 7 { continue; }
-                let is_desk = {
-                    let s = &buf[..7];
-                    s == [b'P' as u16, b'r' as u16, b'o' as u16, b'g' as u16, b'm' as u16, b'a' as u16, b'n' as u16]
-                        || s == [b'W' as u16, b'o' as u16, b'r' as u16, b'k' as u16, b'e' as u16, b'r' as u16, b'W' as u16]
-                };
-                if !is_desk { continue; }
-                let cref = GetPixel(sd, x, y);
-                if cref.0 == 0xFFFF_FFFF { continue; }
-                let rr = (cref.0 & 0xFF) as f32 / 255.0;
-                let gg = ((cref.0 >> 8) & 0xFF) as f32 / 255.0;
-                let bb = ((cref.0 >> 16) & 0xFF) as f32 / 255.0;
-                vals.push(lum(bb, gg, rr));
+                let s = &buf[..7];
+                let is_desk = s == [b'P' as u16, b'r' as u16, b'o' as u16, b'g' as u16, b'm' as u16, b'a' as u16, b'n' as u16]
+                    || s == [b'W' as u16, b'o' as u16, b'r' as u16, b'k' as u16, b'e' as u16, b'r' as u16, b'W' as u16];
+                if is_desk { exposed.push((fx, fy)); }
             }
         }
+    }
+    if exposed.is_empty() { return None; }
+    const DW: i32 = 16;
+    const DH: i32 = 12;
+    let mut vals: Vec<f32> = Vec::with_capacity(exposed.len());
+    unsafe {
+        let sd = GetDC(None);
+        if sd.0.is_null() { return None; }
+        let md = CreateCompatibleDC(Some(sd));
+        if md.0.is_null() { ReleaseDC(None, sd); return None; }
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: DW,
+                biHeight: -DH,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(md), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(md);
+            ReleaseDC(None, sd);
+            return None;
+        };
+        if !bits.is_null() {
+            let old = SelectObject(md, dib.into());
+            SetStretchBltMode(md, COLORONCOLOR);
+            let ok = StretchBlt(md, 0, 0, DW, DH, Some(sd), r.left, r.top, w, h, SRCCOPY).as_bool();
+            let _ = GdiFlush();
+            SelectObject(md, old);
+            if ok {
+                let px = std::slice::from_raw_parts(bits as *const u8, (DW * DH * 4) as usize);
+                for (fx, fy) in exposed {
+                    let ix = ((fx * DW as f32) as usize).min((DW - 1) as usize);
+                    let iy = ((fy * DH as f32) as usize).min((DH - 1) as usize);
+                    let i = (iy * DW as usize + ix) * 4;
+                    vals.push(lum(px[i] as f32 / 255.0, px[i + 1] as f32 / 255.0, px[i + 2] as f32 / 255.0));
+                }
+            }
+        }
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(md);
         ReleaseDC(None, sd);
     }
     if vals.is_empty() { return None; }
@@ -340,26 +374,50 @@ pub fn sample_screen_lum(r: RECT) -> Option<f32> {
 }
 /// 采样屏幕任意矩形区域下的实际可见亮度（0..1，含窗口与壁纸），用于半透明面板自适应黑白文字。
 pub fn sample_region_lum(r: RECT) -> Option<f32> {
-    use windows::Win32::Graphics::Gdi::GetPixel;
     let w = (r.right - r.left).max(0);
     let h = (r.bottom - r.top).max(0);
     if w < 16 || h < 16 { return None; }
-    let mut vals: Vec<f32> = Vec::with_capacity(9);
+    const DW: i32 = 3;
+    const DH: i32 = 3;
+    let mut vals: Vec<f32> = Vec::with_capacity((DW * DH) as usize);
     unsafe {
         let sd = GetDC(None);
         if sd.0.is_null() { return None; }
-        for fy in [0.20f32, 0.50, 0.80] {
-            let y = r.top + (h as f32 * fy) as i32;
-            for fx in [0.20f32, 0.50, 0.80] {
-                let x = r.left + (w as f32 * fx) as i32;
-                let cref = GetPixel(sd, x, y);
-                if cref.0 == 0xFFFF_FFFF { continue; }
-                let rr = (cref.0 & 0xFF) as f32 / 255.0;
-                let gg = ((cref.0 >> 8) & 0xFF) as f32 / 255.0;
-                let bb = ((cref.0 >> 16) & 0xFF) as f32 / 255.0;
-                vals.push(lum(bb, gg, rr));
+        let md = CreateCompatibleDC(Some(sd));
+        if md.0.is_null() { ReleaseDC(None, sd); return None; }
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: DW,
+                biHeight: -DH,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(md), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(md);
+            ReleaseDC(None, sd);
+            return None;
+        };
+        if !bits.is_null() {
+            let old = SelectObject(md, dib.into());
+            SetStretchBltMode(md, COLORONCOLOR);
+            let ok = StretchBlt(md, 0, 0, DW, DH, Some(sd), r.left, r.top, w, h, SRCCOPY).as_bool();
+            let _ = GdiFlush();
+            SelectObject(md, old);
+            if ok {
+                let px = std::slice::from_raw_parts(bits as *const u8, (DW * DH * 4) as usize);
+                for p in px.chunks_exact(4) {
+                    vals.push(lum(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0));
+                }
             }
         }
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(md);
         ReleaseDC(None, sd);
     }
     if vals.is_empty() { return None; }

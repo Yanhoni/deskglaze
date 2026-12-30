@@ -1,7 +1,19 @@
 //! 内置同款插件与 3D 玻璃回收站图标，首次启动自动释放到数据目录（绝不覆盖已有文件）。
 use std::path::Path;
 
-pub const DEFAULT_PLUGINS: [&str; 11] = [
+pub const DEFAULT_PLUGINS: [&str; 9] = [
+    "island",
+    "dock-clock",
+    "todo",
+    "dock-music",
+    "snow",
+    "ports",
+    "quota-island",
+    "year-progress",
+    "links",
+];
+
+pub const DEFAULT_PLUGIN_ORDER: [&str; 11] = [
     "island",
     "dock-clock",
     "todo",
@@ -49,7 +61,19 @@ pub fn ensure_installed(data_dir: &Path) {
     for (rel, bytes) in FILES {
         let dst = data_dir.join(rel);
         if dst.exists() {
-            continue;
+            // 安全就地升级旧版内置脚本（如从 v0.2.3-custom 升级）：仅当缺少关键修复标记时覆盖
+            let need_upgrade = match *rel {
+                "plugins/snow/main.js" => std::fs::read_to_string(&dst)
+                    .map(|s| !s.contains("level: 'desktop'"))
+                    .unwrap_or(false),
+                "plugins/quota-island/main.js" => std::fs::read_to_string(&dst)
+                    .map(|s| !s.contains("MISSING_BACKOFF"))
+                    .unwrap_or(false),
+                _ => false,
+            };
+            if !need_upgrade {
+                continue;
+            }
         }
         if let Some(parent) = dst.parent() {
             let _ = std::fs::create_dir_all(parent);
